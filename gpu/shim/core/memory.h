@@ -5,6 +5,8 @@
 #include "common/singleton.h"
 #include "core/address_space.h"
 
+extern "C" int runtime_memory_direct_offset(uintptr_t address, uint64_t size, uint64_t* offset);
+
 namespace Vulkan { class Rasterizer; }
 
 namespace Core {
@@ -12,6 +14,9 @@ class MemoryManager {
 public:
     void SetRasterizer(Vulkan::Rasterizer* rasterizer_);
     AddressSpace& GetAddressSpace() { return impl; }
+    bool GetDirectMemoryOffset(VAddr virtual_addr, u64 size, u64& offset) const {
+        return runtime_memory_direct_offset(virtual_addr, size, &offset) != 0;
+    }
     bool IsValidGpuMapping(VAddr virtual_addr, u64 size) {
         // The PS4's GPU can only handle 40 bit addresses.
         return virtual_addr + size < 0x100'0000'0000ULL;

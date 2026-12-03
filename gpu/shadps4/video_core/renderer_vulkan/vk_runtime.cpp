@@ -788,11 +788,16 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
 }
 
 bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
-                               bool check_read_access) {
+                               bool check_read_access, u64 alias_offset) {
+    if (alias_offset == ~u64{0} &&
+        handle->direct_memory_offset != VideoCore::Buffer::InvalidDirectMemoryOffset) {
+        alias_offset = handle->direct_memory_offset + offset;
+    }
+    const bool aliased = alias_offset != ~u64{0};
     const AddressRange range = {
-        .resource = reinterpret_cast<u64>(handle),
-        .range_start = offset,
-        .range_end = offset + size - 1,
+        .resource = aliased ? ~u64{0} : reinterpret_cast<u64>(handle),
+        .range_start = aliased ? alias_offset : offset,
+        .range_end = (aliased ? alias_offset : offset) + size - 1,
     };
     bool has_access = barrier_tracker.FindRange(range, Access::Write);
     if (check_read_access && !has_access) {
@@ -802,11 +807,17 @@ bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 
 }
 
 void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
-                           vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access) {
+                           vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
+                           u64 alias_offset) {
+    if (alias_offset == ~u64{0} &&
+        handle->direct_memory_offset != VideoCore::Buffer::InvalidDirectMemoryOffset) {
+        alias_offset = handle->direct_memory_offset + offset;
+    }
+    const bool aliased = alias_offset != ~u64{0};
     AddressRange range = {
-        .resource = reinterpret_cast<u64>(handle),
-        .range_start = offset,
-        .range_end = offset + size - 1,
+        .resource = aliased ? ~u64{0} : reinterpret_cast<u64>(handle),
+        .range_start = aliased ? alias_offset : offset,
+        .range_end = (aliased ? alias_offset : offset) + size - 1,
     };
 
     constexpr static vk::AccessFlags2 READ_MASK =
@@ -819,7 +830,8 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
     constexpr static vk::AccessFlags2 WRITE_MASK =
         vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eColorAttachmentWrite |
         vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eTransferWrite |
-        vk::AccessFlagBits2::eMemoryWrite | vk::AccessFlagBits2::eTransformFeedbackWriteEXT;
+        vk::AccessFlagBits2::eMemoryWrite | vk::AccessFlagBits2::eTransformFeedbackWriteEXT |
+        vk::AccessFlagBits2::eHostWrite;
 
     // spartanport: reads are tracked at 4 KiB granularity. Constant data comes from ring allocations
     // at a new offset every draw; rounded, they land in ranges already present and the
@@ -853,8 +865,20 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
         insert(Access::Read);
     }
 
+    // Reads also contribute their pipeline stage: a later write needs a WAR execution
+    // dependency even though no source access mask is required for that hazard.
     memory_barrier.srcStageMask |= src_stage;
     memory_barrier.srcAccessMask |= src_access & WRITE_MASK;
+}
+
+void Runtime::HostReadBarrier() {
+    const auto old_dst_stage = memory_barrier.dstStageMask;
+    const auto old_dst_access = memory_barrier.dstAccessMask;
+    memory_barrier.dstStageMask = vk::PipelineStageFlagBits2::eHost;
+    memory_barrier.dstAccessMask = vk::AccessFlagBits2::eHostRead;
+    FlushBarriers();
+    memory_barrier.dstStageMask = old_dst_stage;
+    memory_barrier.dstAccessMask = old_dst_access;
 }
 
 void Runtime::FlushBarriers() {

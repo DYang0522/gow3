@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - gtt-stream-r9-290x
+      - xmem-gfx7-lifetime-fix-v2
 
 permissions:
   contents: read

@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <magic_enum/magic_enum.hpp>
 #include "spartanport_copy.h"
 #include "spartanport_toggles.h"
@@ -65,6 +67,12 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     while (arena_page_bits > MIN_ARENA_PAGE_BITS &&
            (u64{2} << arena_page_bits) > instance.GetMaxBufferSize()) {
         --arena_page_bits;
+    }
+    // AMDGPU userptr imports are capped at 1 GiB by newer kernels. Keep xmem imports
+    // at 512 MiB so the kernel never has to pin a full 1 GiB guest arena in one ioctl.
+    const char* stream_memory = std::getenv("SPARTAN_STREAM_MEMORY");
+    if (stream_memory && std::strcmp(stream_memory, "xmem") == 0) {
+        arena_page_bits = std::min<u64>(arena_page_bits, XMEM_ARENA_PAGE_BITS);
     }
     arena_page_size = u64{1} << arena_page_bits;
     num_arena_pages = u64{1} << (ADDRESS_SPACE_BITS - arena_page_bits);
@@ -128,6 +136,48 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
     memory_tracker->InvalidateRegion(device_addr, size, [this, device_addr, size, assume_locks] {
         ReadMemory(device_addr, size, true, assume_locks);
     });
+}
+
+void BufferCache::UnmapGuestMemory(VAddr device_addr, u64 size) {
+    if (!size || device_addr > std::numeric_limits<VAddr>::max() - size) {
+        return;
+    }
+    const VAddr end = device_addr + size;
+    std::vector<Buffer*> affected;
+    for (auto& arena : arenas) {
+        if (!arena.IsSharedGuestMemory()) {
+            continue;
+        }
+        const VAddr arena_end = arena.cpu_addr + arena.size_bytes;
+        if (arena.cpu_addr < end && device_addr < arena_end) {
+            affected.push_back(&arena);
+        }
+    }
+    if (affected.empty()) {
+        return;
+    }
+
+    // VK_EXT_external_memory_host requires the imported host allocation to remain alive until
+    // VkDeviceMemory is freed. Finish every use before dropping the userptr BO, while the runtime
+    // still has the old guest mapping installed.
+    scheduler.Finish();
+    for (Buffer* arena : affected) {
+        for (auto& entry : address_space) {
+            if (entry == arena) {
+                entry = nullptr;
+            }
+        }
+        arena->buffer.Destroy();
+        arena->shared_guest_memory = false;
+        arena->direct_memory_offset = Buffer::InvalidDirectMemoryOffset;
+        arena->mapped_data = {};
+    }
+
+    // The guest pages being unmapped/replaced no longer own the old GPU-dirty state. Other pages
+    // in the same imported arena remain valid and will be re-imported lazily.
+    gpu_modified_ranges.Subtract(device_addr, size);
+    memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
+    xmem_resident_ranges.Clear();
 }
 
 // spartanport: the game fills its per-frame buffers (constants, skinning output) sequentially and
@@ -235,9 +285,13 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
 void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size) {
     Vulkan::CpuScope cpu_scope{"BufferCache::DownloadMemory"};
     if (arena->IsSharedGuestMemory()) {
-        // xmem: GPU writes already land in the guest pages. The guest CPU must
-        // still be synchronized by the normal scheduler/page tracker, but no
-        // staging download or copy-back is needed.
+        // xmem: GPU writes land in the guest pages directly. Wait before the guest
+        // CPU reads them, then retire both GPU-dirty trackers; otherwise CPU reads can
+        // race the GPU and the same range remains permanently marked as GPU-modified.
+        runtime.HostReadBarrier();
+        scheduler.Finish();
+        gpu_modified_ranges.Subtract(device_addr, size);
+        memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
         return;
     }
     boost::container::small_vector<vk::BufferCopy, 1> copies;
@@ -360,6 +414,18 @@ void PrintBufferStats() {
     st.window = now;
 }
 } // namespace
+
+void BufferCache::PrepareMemoryForGPUWrite(VAddr device_addr, u32 size) {
+    if (size == 0) {
+        return;
+    }
+    const u64 first_block = device_addr >> block_shift;
+    const u64 last_block = (device_addr + size - 1) >> block_shift;
+    const Buffer* arena = GetArena(first_block, last_block);
+    if (arena->IsSharedGuestMemory()) {
+        texture_cache.PrepareMemoryForGPUWrite(device_addr, size);
+    }
+}
 
 std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 size,
                                                         bool is_written, bool is_texel_buffer) {
@@ -486,9 +552,16 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
         if (!first_arena) {
             const u64 base_block = Common::AlignDownPow2<u64>(first_block, blocks_per_arena_page);
             const u64 num_pages = last_page - first_page + 1;
-            const auto* new_arena =
+            auto* new_arena =
                 &arenas.emplace_back(instance, base_block << block_shift,
                                      num_pages << arena_page_bits, MemoryType::Sparse);
+            if (new_arena->IsSharedGuestMemory()) {
+                u64 physical_offset{};
+                if (memory->GetDirectMemoryOffset(new_arena->cpu_addr, new_arena->size_bytes,
+                                                  physical_offset)) {
+                    new_arena->direct_memory_offset = physical_offset;
+                }
+            }
             address_space[first_page] = new_arena;
             address_space[last_page] = new_arena;
         }
@@ -496,6 +569,34 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     }
 
     LOG_WARNING(Render, "Migrating arena");
+
+    // A merged arena must be sparse: importing it would overlap the still-live host imports
+    // of its source arenas, and sparse binds from a prior fallback arena cannot target a regular
+    // host-imported buffer. If either source is direct xmem, finish its GPU use, release the
+    // imported BO, and upload its guest pages into the new sparse arena on demand.
+    const auto retire_xmem = [this](const Buffer* source) {
+        if (!source || !source->IsSharedGuestMemory()) {
+            return;
+        }
+        auto* mutable_source = const_cast<Buffer*>(source);
+        gpu_modified_ranges.Subtract(mutable_source->cpu_addr, mutable_source->size_bytes);
+        memory_tracker->UnmarkRegionAsGpuModified(mutable_source->cpu_addr, mutable_source->size_bytes);
+        memory_tracker->MarkRegionAsCpuModified(mutable_source->cpu_addr, mutable_source->size_bytes, true);
+        mutable_source->buffer.Destroy();
+        mutable_source->shared_guest_memory = false;
+        mutable_source->direct_memory_offset = Buffer::InvalidDirectMemoryOffset;
+        mutable_source->mapped_data = {};
+    };
+    const bool migrate_xmem =
+        (first_arena && first_arena->IsSharedGuestMemory()) ||
+        (last_arena && last_arena->IsSharedGuestMemory());
+    if (migrate_xmem) {
+        scheduler.Finish();
+        retire_xmem(first_arena);
+        if (last_arena != first_arena) {
+            retire_xmem(last_arena);
+        }
+    }
 
     // A merged arena has a new Vulkan buffer device address. Rebuild xmem BDA
     // page-table entries lazily as guest ranges are requested from the new arena.
@@ -508,7 +609,8 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     const u64 base_block = first_addr >> block_shift;
     const u64 total_size = first_size + last_size;
     const u64 end_block = (first_addr + total_size) >> block_shift;
-    auto* new_arena = &arenas.emplace_back(instance, first_addr, total_size, MemoryType::Sparse);
+    const auto* new_arena =
+        &arenas.emplace_back(instance, first_addr, total_size, MemoryType::Sparse, "", false);
     auto* bind = BindsForArena(new_arena);
     resident_ranges.ForEachInRange(base_block, end_block, [&](const Backing& backing) {
         const u64 start = std::max(base_block, backing.start);
@@ -648,9 +750,22 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
                                     bool is_written, bool is_texel_buffer) {
     Vulkan::CpuScope cpu_scope{"BufferCache::SynchronizeMemory"};
     if (arena->IsSharedGuestMemory()) {
-        // xmem: guest buffer bytes are already shared with the GPU. Image-backed
-        // texel-buffer aliases are still separate VkImages and must be copied into
-        // this buffer before shader reads, just as on the ordinary sparse path.
+        // xmem: guest bytes are already the buffer's backing store, so there is no
+        // staging upload. We must still consume CPU-dirty ranges and establish a
+        // HOST_WRITE -> device dependency before the shader accesses those pages.
+        memory_tracker->ForEachUploadRange(
+            device_addr, size, is_written,
+            [&](u64 address, u64 range_size) {
+                const u64 alias_offset =
+                    arena->direct_memory_offset == Buffer::InvalidDirectMemoryOffset
+                        ? Buffer::InvalidDirectMemoryOffset
+                        : arena->direct_memory_offset + arena->Offset(address);
+                runtime.AccessBuffer(arena, arena->Offset(address), range_size,
+                                     vk::PipelineStageFlagBits2::eHost,
+                                     vk::AccessFlagBits2::eHostWrite, alias_offset);
+            },
+            [] {});
+        // Image-backed texel-buffer aliases are separate VkImages and still need copying.
         if (is_texel_buffer && !is_written) {
             return SynchronizeMemoryFromImage(arena, device_addr, size);
         }

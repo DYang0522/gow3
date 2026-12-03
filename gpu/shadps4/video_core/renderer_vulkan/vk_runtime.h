@@ -92,12 +92,16 @@ public:
     void SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool copy_backing = true);
 
     void AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
-                      vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access);
+                      vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
+                      u64 alias_offset = ~u64{0});
 
     bool IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
-                          bool check_read_access = false);
+                          bool check_read_access = false, u64 alias_offset = ~u64{0});
 
     void FlushBarriers();
+
+    /// Makes prior GPU buffer writes available to CPU reads of imported guest pages.
+    void HostReadBarrier();
 
     /// spartanport: runs before this thread changes image state (layouts, pending image
     /// barriers): the rasterizer joins its texture binding helper there (BindHelper).

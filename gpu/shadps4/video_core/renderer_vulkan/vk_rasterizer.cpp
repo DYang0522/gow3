@@ -31,6 +31,16 @@
 
 namespace Vulkan {
 
+extern "C" uint64_t runtime_memory_direct_size(void);
+
+struct VkMemoryAliasInfoRADV {
+    VkStructureType sType;
+    const void* pNext;
+    void* pAddress;
+    VkDeviceSize size;
+    uint32_t protection;
+};
+
 static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     // TODO(roamic): Add support for multiple viewports and geometry shaders when ViewportIndex
     // is encountered and implemented in the recompiler.
@@ -78,7 +88,17 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     });
 }
 
-Rasterizer::~Rasterizer() = default;
+Rasterizer::~Rasterizer() {
+    if (xmem_pool_window && xmem_anchor) {
+        const VkMemoryAliasInfoRADV alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                          xmem_pool_window, 0, 0x08000000u};
+        const VkMemoryUnmapInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, &alias, 0,
+                                        static_cast<VkDeviceMemory>(xmem_anchor)};
+        auto unmap2 = reinterpret_cast<PFN_vkUnmapMemory2KHR>(instance.GetDevice().getProcAddr("vkUnmapMemory2KHR"));
+        if (unmap2) unmap2(static_cast<VkDevice>(instance.GetDevice()), &info);
+    }
+    if (xmem_anchor) instance.GetDevice().freeMemory(xmem_anchor);
+}
 
 inline const AmdGpu::Regs& Rasterizer::Regs() const {
     return stage_regs ? *stage_regs : liverpool->regs;
@@ -1517,8 +1537,10 @@ bool Rasterizer::BindHelperWanted() {
     if (env && env[0]) {
         return env[0] == '1';
     }
-    // Measured neutral on 16 threads (docs/parallel_gpu.md): opt-in.
-    return false;
+    // The texture and buffer halves of BindResources are independent. Enable the
+    // helper on 8+ logical processors; on smaller CPUs the extra spinning worker can
+    // contend with the draw-recording thread. SPARTAN_TEXTURE_HELPER overrides this.
+    return std::thread::hardware_concurrency() >= 8;
 }
 
 bool Rasterizer::HelperEligible(const Pipeline* pipeline) const {
@@ -1650,6 +1672,31 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
                         bind_helper.wait_cycles / forks);
             bind_helper.wait_cycles = 0;
             helper_full = helper_partial = helper_serial = 0;
+        }
+    }
+
+    // Direct xmem writes must first materialize every overlapping GPU-written image. Do this
+    // before texture binding (including the helper thread), because image readback changes layouts
+    // and must complete before the current draw/dispatch records its descriptors.
+    for (const auto* stage : pipeline->GetStages()) {
+        if (!stage) {
+            continue;
+        }
+        const PreparedStage* prepared = FindPreparedStage(*stage);
+        for (u32 buffer_index = 0; buffer_index < stage->buffers.size(); ++buffer_index) {
+            const auto& desc = stage->buffers[buffer_index];
+            if (!desc.is_written || desc.IsSpecial()) {
+                continue;
+            }
+            const auto sharp = prepared ? prepared->buffer_sharps[buffer_index]
+                                        : desc.GetSharp(*stage);
+            if (sharp.base_address == 0 || sharp.GetSize() == 0) {
+                continue;
+            }
+            const u32 size = memory->ClampRangeSize(sharp.base_address, sharp.GetSize());
+            if (size != 0) {
+                buffer_cache.PrepareMemoryForGPUWrite(sharp.base_address, size);
+            }
         }
     }
 
@@ -1947,13 +1994,20 @@ void Rasterizer::ResetBindings(bool is_compute) {
     for (auto& image_id : bound_images) {
         texture_cache.GetImage(image_id).binding = {};
     }
-    for (const auto [buffer, offset, size, is_written] : bound_buffers) {
+    for (const auto [buffer, offset, size, is_written, alias_offset] : bound_buffers) {
         const auto dst_stage = is_compute ? vk::PipelineStageFlagBits2::eComputeShader
                                           : vk::PipelineStageFlagBits2::eAllGraphics;
         const auto write_flag =
             is_written ? vk::AccessFlagBits2::eShaderWrite : vk::AccessFlagBits2::eNone;
         runtime.AccessBuffer(buffer, offset, size, dst_stage,
-                             vk::AccessFlagBits2::eShaderRead | write_flag);
+                             vk::AccessFlagBits2::eShaderRead | write_flag, alias_offset);
+        if (is_written && buffer->IsSharedGuestMemory()) {
+            // xmem writes land in guest pages only when this draw/dispatch executes. A texture
+            // bound by this pipeline may have been refreshed from the pre-write contents; mark
+            // it dirty again now so the next use observes the completed buffer write.
+            texture_cache.InvalidateMemoryFromGPU(buffer->cpu_addr + offset, size, false, true,
+                                                  false);
+        }
     }
     bound_images.clear();
     bound_buffers.clear();
@@ -2227,12 +2281,17 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 }
                 push_data.AddOffset(binding.buffer, adjust);
                 buffer_infos.emplace_back(buffer->Handle(), offset_aligned, size + adjust);
-                bound_buffers.emplace_back(buffer, offset, size, desc.is_written);
-                if (desc.is_written) {
-                    // Raw storage-buffer writes can also make an aliased cached image stale.
+                const u64 alias_offset =
+                    buffer->direct_memory_offset == VideoCore::Buffer::InvalidDirectMemoryOffset
+                        ? VideoCore::Buffer::InvalidDirectMemoryOffset
+                        : buffer->direct_memory_offset + offset;
+                bound_buffers.emplace_back(buffer, offset, size, desc.is_written, alias_offset);
+                if (desc.is_written && !buffer->IsSharedGuestMemory()) {
+                    // Staged-buffer writes are not in guest memory yet; retain the base rule.
                     texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
                 }
-                needs_barrier |= runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
+                needs_barrier |=
+                    runtime.IsBufferAccessed(buffer, offset, size, desc.is_written, alias_offset);
             }
         }
 
@@ -3282,6 +3341,102 @@ bool Rasterizer::IsMapped(VAddr addr, u64 size) {
     return boost::icl::contains(mapped_ranges, range);
 }
 
+bool Rasterizer::MapDirectMemory(VAddr addr, u64 size, u64 phys) {
+    const char* placement = std::getenv("SPARTAN_STREAM_MEMORY");
+    if (!placement || std::strcmp(placement, "xmem") != 0) return false;
+    if (!xmem_pool_window) {
+        if (xmem_pool_attempted) return false;
+        xmem_pool_attempted = true;
+        if (!instance.IsMapMemory2Supported() || !instance.IsExternalMemoryHostSupported()) return false;
+        const auto& props = instance.GetMemoryProperties();
+        u32 memory_type = UINT32_MAX;
+        for (u32 i = 0; i < props.memoryTypeCount; ++i) {
+            const auto flags = props.memoryTypes[i].propertyFlags;
+            if ((flags & (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) ==
+                (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) {
+                memory_type = i;
+                break;
+            }
+        }
+        if (memory_type == UINT32_MAX) return false;
+        xmem_pool_size = runtime_memory_direct_size();
+        const auto alloc = instance.GetDevice().allocateMemory(vk::MemoryAllocateInfo{
+            .allocationSize = 16 * 1024 * 1024 + 64 * 1024,
+            .memoryTypeIndex = memory_type,
+        });
+        if (alloc.result != vk::Result::eSuccess) return false;
+        xmem_anchor = alloc.value;
+        const VkMemoryAliasInfoRADV pool_alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                               nullptr, xmem_pool_size, 0x08000000u};
+        const VkMemoryMapInfoKHR pool_info{VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, &pool_alias, 0,
+                                           static_cast<VkDeviceMemory>(xmem_anchor), 16 * 1024 * 1024, xmem_pool_size};
+        auto map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2KHR"));
+        if (!map2) map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2"));
+        if (!map2 || map2(static_cast<VkDevice>(instance.GetDevice()), &pool_info, &xmem_pool_window) != VK_SUCCESS) {
+            instance.GetDevice().freeMemory(xmem_anchor);
+            xmem_anchor = nullptr;
+            xmem_pool_window = nullptr;
+            return false;
+        }
+
+        // Declare the complete PS4 guest VA range to RADV. Without this SPACE
+        // alias, mirror creation treats unmapped guest addresses as ordinary
+        // host pointers and can silently fall back to USERPTR.
+        constexpr VAddr guest_va_start = 0x1000000000ull;
+        constexpr u64 guest_va_size = 0xfc00000000ull - guest_va_start;
+        const VkMemoryAliasInfoRADV space_alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                                reinterpret_cast<void*>(guest_va_start), guest_va_size,
+                                                0x80000000u};
+        void* mapped_space = nullptr;
+        const VkMemoryMapInfoKHR space_info{VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, &space_alias, 0,
+                                            static_cast<VkDeviceMemory>(xmem_anchor), 0, 4096};
+        const VkResult space_result =
+            map2 ? map2(static_cast<VkDevice>(instance.GetDevice()), &space_info, &mapped_space) :
+                   VK_ERROR_EXTENSION_NOT_PRESENT;
+        if (space_result != VK_SUCCESS) {
+            LOG_ERROR(Render_Vulkan, "xmem: failed to declare guest VA range to RADV (VkResult={}).",
+                      static_cast<s32>(space_result));
+            const VkMemoryAliasInfoRADV cleanup_alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                                      xmem_pool_window, 0, 0x08000000u};
+            const VkMemoryUnmapInfoKHR cleanup_info{VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, &cleanup_alias, 0,
+                                                    static_cast<VkDeviceMemory>(xmem_anchor)};
+            auto unmap2 = reinterpret_cast<PFN_vkUnmapMemory2KHR>(
+                instance.GetDevice().getProcAddr("vkUnmapMemory2KHR"));
+            if (unmap2) unmap2(static_cast<VkDevice>(instance.GetDevice()), &cleanup_info);
+            instance.GetDevice().freeMemory(xmem_anchor);
+            xmem_anchor = nullptr;
+            xmem_pool_window = nullptr;
+            return false;
+        }
+    }
+    const VkMemoryAliasInfoRADV alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                      reinterpret_cast<void*>(addr),
+                                      reinterpret_cast<uintptr_t>(xmem_pool_window), 3u};
+    const VkMemoryMapInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, &alias, 0,
+                                  static_cast<VkDeviceMemory>(xmem_anchor), phys, size};
+    auto map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2KHR"));
+    if (!map2) map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2"));
+    void* mapped = nullptr;
+    return map2 && map2(static_cast<VkDevice>(instance.GetDevice()), &info, &mapped) == VK_SUCCESS;
+}
+
+bool Rasterizer::WriteDirectMemoryBacking(u64 phys, const void* data, u64 size) {
+    if (!xmem_pool_window || phys > xmem_pool_size || size > xmem_pool_size - phys) return false;
+    std::memcpy(static_cast<u8*>(xmem_pool_window) + phys, data, size);
+    return true;
+}
+
+void Rasterizer::UnmapDirectMemory(VAddr addr, u64 size) {
+    UnmapMemory(addr, size);
+    if (!xmem_pool_window || !xmem_anchor) return;
+    const VkMemoryAliasInfoRADV alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                      reinterpret_cast<void*>(addr), size, 3u};
+    const VkMemoryUnmapInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, &alias, 0,
+                                    static_cast<VkDeviceMemory>(xmem_anchor)};
+    auto unmap2 = reinterpret_cast<PFN_vkUnmapMemory2KHR>(instance.GetDevice().getProcAddr("vkUnmapMemory2KHR"));
+    if (unmap2) unmap2(static_cast<VkDevice>(instance.GetDevice()), &info);
+}
+
 void Rasterizer::MapMemory(VAddr addr, u64 size) {
     {
         std::scoped_lock lock{mapped_ranges_mutex};
@@ -3297,6 +3452,10 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     DrainDrawPipe();
     buffer_cache.InvalidateMemory(addr, size);
     texture_cache.UnmapMemory(addr, size);
+    // Release host imports while the old mapping and its write tracking are still valid.
+    // This hook runs before munmap or MAP_FIXED replaces the backing pages.
+    buffer_cache.UnmapGuestMemory(addr, size);
+    page_manager.OnGpuUnmap(addr, size);
     {
         std::scoped_lock lock{mapped_ranges_mutex};
         mapped_ranges -= decltype(mapped_ranges)::interval_type::right_open(addr, addr + size);

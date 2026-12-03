@@ -138,8 +138,11 @@ public:
     void ProcessDownloadImages();
     bool IsMapped(VAddr addr, u64 size);
     void MapMemory(VAddr addr, u64 size);
+    bool MapDirectMemory(VAddr addr, u64 size, u64 phys);
+    bool WriteDirectMemoryBacking(u64 phys, const void* data, u64 size);
     void RegisterMemory(VAddr addr, u64 size);
     void UnmapMemory(VAddr addr, u64 size);
+    void UnmapDirectMemory(VAddr addr, u64 size);
 
     u64 Flush();
     void Finish();
@@ -318,6 +321,10 @@ private:
     friend class VideoCore::BufferCache;
 
     const Instance& instance;
+    vk::DeviceMemory xmem_anchor{};
+    void* xmem_pool_window{};
+    u64 xmem_pool_size{};
+    bool xmem_pool_attempted{};
     Scheduler& scheduler;
     Runtime& runtime;
     VideoCore::PageManager page_manager;
@@ -359,6 +366,7 @@ private:
         u64 offset;
         u32 size;
         bool is_written;
+        u64 alias_offset = ~u64{0};
     };
     boost::container::static_vector<BoundBuffer, Shader::NUM_BUFFERS> bound_buffers;
 

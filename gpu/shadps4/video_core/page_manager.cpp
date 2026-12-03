@@ -29,6 +29,7 @@
 #include <linux/userfaultfd.h>
 #include <poll.h>
 #include <unordered_set>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -242,7 +243,9 @@ private:
     std::jthread ufd_thread;
     int uffd;
     std::mutex read_revoked_mutex;
-    std::unordered_set<u64> read_revoked_pages; ///< 4 KiB pages denied reads with mprotect
+    std::unordered_set<u64> read_revoked_pages;
+    std::mutex signal_ranges_mutex;
+    std::vector<std::pair<VAddr, VAddr>> signal_ranges; ///< 4 KiB pages denied reads with mprotect
     std::atomic<size_t> num_read_revoked{0};
 
 public:
@@ -286,8 +289,11 @@ public:
         reg.range.len = size;
         reg.mode = UFFDIO_REGISTER_MODE_WP;
         if (ioctl(uffd, UFFDIO_REGISTER, &reg) == -1) {
-            LOG_ERROR(Common_Memory, "Uffdio register {:#x}+{:#x} failed: {}", address, size,
-                      Common::GetLastErrorMsg());
+            LOG_WARNING(Common_Memory,
+                        "userfaultfd cannot track mapping {:#x}+{:#x}; using signal/mprotect for this range: {}",
+                        address, size, Common::GetLastErrorMsg());
+            std::scoped_lock lk{signal_ranges_mutex};
+            signal_ranges.emplace_back(address, address + size);
         }
     }
 
@@ -296,6 +302,18 @@ public:
         range.start = address;
         range.len = size;
         ioctl(uffd, UFFDIO_UNREGISTER, &range);
+        const VAddr end = address + size;
+        std::scoped_lock lk{signal_ranges_mutex};
+        for (size_t i = 0; i < signal_ranges.size();) {
+            const auto [start, finish] = signal_ranges[i];
+            if (finish <= address || start >= end) {
+                ++i;
+                continue;
+            }
+            signal_ranges.erase(signal_ranges.begin() + i);
+            if (start < address) signal_ranges.emplace_back(start, address);
+            if (finish > end) signal_ranges.emplace_back(end, finish);
+        }
     }
 
     void Protect(VAddr address, size_t size, Core::MemoryPermission perms) override {
@@ -303,6 +321,16 @@ public:
         const bool allow_read = True(perms & Core::MemoryPermission::Read);
         const bool allow_write = True(perms & Core::MemoryPermission::Write);
         const u64 first = address >> 12, last = (address + size + 4095) >> 12;
+        {
+            std::scoped_lock lk{signal_ranges_mutex};
+            const VAddr end = address + size;
+            for (const auto& range : signal_ranges) {
+                if (range.first < end && address < range.second) {
+                    address_space.Protect(address, size, perms);
+                    return;
+                }
+            }
+        }
         if (!allow_read) {
             // Readbacks: deny all access with mprotect.
             address_space.Protect(address, size, Core::MemoryPermission::None);
@@ -329,8 +357,14 @@ public:
         wp.range.len = size;
         wp.mode = allow_write ? UFFDIO_WRITEPROTECT_MODE_DONTWAKE : UFFDIO_WRITEPROTECT_MODE_WP;
         if (ioctl(uffd, UFFDIO_WRITEPROTECT, &wp) == -1) {
-            LOG_ERROR(Common_Memory, "Uffdio writeprotect {:#x}+{:#x} failed: {}", address, size,
-                      Common::GetLastErrorMsg());
+            LOG_WARNING(Common_Memory,
+                        "userfaultfd write-protect failed for {:#x}+{:#x}; switching this range to signal/mprotect: {}",
+                        address, size, Common::GetLastErrorMsg());
+            {
+                std::scoped_lock lk{signal_ranges_mutex};
+                signal_ranges.emplace_back(address, address + size);
+            }
+            address_space.Protect(address, size, perms);
         }
     }
 
