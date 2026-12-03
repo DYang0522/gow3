@@ -3339,6 +3339,36 @@ bool Rasterizer::MapDirectMemory(VAddr addr, u64 size, u64 phys) {
             xmem_pool_window = nullptr;
             return false;
         }
+
+        // Declare the complete PS4 guest VA range to RADV. Without this SPACE
+        // alias, mirror creation treats unmapped guest addresses as ordinary
+        // host pointers and can silently fall back to USERPTR.
+        constexpr VAddr guest_va_start = 0x1000000000ull;
+        constexpr u64 guest_va_size = 0xfc00000000ull - guest_va_start;
+        const VkMemoryAliasInfoRADV space_alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                                reinterpret_cast<void*>(guest_va_start), guest_va_size,
+                                                0x80000000u};
+        void* mapped_space = nullptr;
+        const VkMemoryMapInfoKHR space_info{VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, &space_alias, 0,
+                                            static_cast<VkDeviceMemory>(xmem_anchor), 0, 4096};
+        const VkResult space_result =
+            map2 ? map2(static_cast<VkDevice>(instance.GetDevice()), &space_info, &mapped_space) :
+                   VK_ERROR_EXTENSION_NOT_PRESENT;
+        if (space_result != VK_SUCCESS) {
+            LOG_ERROR(Render_Vulkan, "xmem: failed to declare guest VA range to RADV (VkResult={}).",
+                      static_cast<s32>(space_result));
+            const VkMemoryAliasInfoRADV cleanup_alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                                      xmem_pool_window, 0, 0x08000000u};
+            const VkMemoryUnmapInfoKHR cleanup_info{VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, &cleanup_alias, 0,
+                                                    static_cast<VkDeviceMemory>(xmem_anchor)};
+            auto unmap2 = reinterpret_cast<PFN_vkUnmapMemory2KHR>(
+                instance.GetDevice().getProcAddr("vkUnmapMemory2KHR"));
+            if (unmap2) unmap2(static_cast<VkDevice>(instance.GetDevice()), &cleanup_info);
+            instance.GetDevice().freeMemory(xmem_anchor);
+            xmem_anchor = nullptr;
+            xmem_pool_window = nullptr;
+            return false;
+        }
     }
     const VkMemoryAliasInfoRADV alias{static_cast<VkStructureType>(1000999001u), nullptr,
                                       reinterpret_cast<void*>(addr),
