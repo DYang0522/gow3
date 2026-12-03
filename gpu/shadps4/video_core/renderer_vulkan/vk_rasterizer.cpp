@@ -3335,7 +3335,7 @@ bool Rasterizer::MapDirectMemory(VAddr addr, u64 size, u64 phys) {
         if (!map2) map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2"));
         if (!map2 || map2(static_cast<VkDevice>(instance.GetDevice()), &pool_info, &xmem_pool_window) != VK_SUCCESS) {
             instance.GetDevice().freeMemory(xmem_anchor);
-            xmem_anchor = {};
+            xmem_anchor = nullptr;
             xmem_pool_window = nullptr;
             return false;
         }
