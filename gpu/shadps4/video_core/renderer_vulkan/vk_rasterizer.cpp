@@ -3297,6 +3297,10 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     DrainDrawPipe();
     buffer_cache.InvalidateMemory(addr, size);
     texture_cache.UnmapMemory(addr, size);
+    // Stop tracking the old host mapping, then release any Vulkan host imports that cover it.
+    // The runtime invokes this hook before munmap or MAP_FIXED replaces the backing pages.
+    page_manager.OnGpuUnmap(addr, size);
+    buffer_cache.UnmapGuestMemory(addr, size);
     {
         std::scoped_lock lock{mapped_ranges_mutex};
         mapped_ranges -= decltype(mapped_ranges)::interval_type::right_open(addr, addr + size);
