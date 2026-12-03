@@ -789,6 +789,10 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
 
 bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
                                bool check_read_access, u64 alias_offset) {
+    if (alias_offset == ~u64{0} &&
+        handle->direct_memory_offset != VideoCore::Buffer::InvalidDirectMemoryOffset) {
+        alias_offset = handle->direct_memory_offset + offset;
+    }
     const bool aliased = alias_offset != ~u64{0};
     const AddressRange range = {
         .resource = aliased ? ~u64{0} : reinterpret_cast<u64>(handle),
@@ -805,6 +809,10 @@ bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 
 void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
                            vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
                            u64 alias_offset) {
+    if (alias_offset == ~u64{0} &&
+        handle->direct_memory_offset != VideoCore::Buffer::InvalidDirectMemoryOffset) {
+        alias_offset = handle->direct_memory_offset + offset;
+    }
     const bool aliased = alias_offset != ~u64{0};
     AddressRange range = {
         .resource = aliased ? ~u64{0} : reinterpret_cast<u64>(handle),
