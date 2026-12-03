@@ -858,6 +858,16 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
     memory_barrier.srcAccessMask |= src_access & WRITE_MASK;
 }
 
+void Runtime::HostReadBarrier() {
+    const auto old_dst_stage = memory_barrier.dstStageMask;
+    const auto old_dst_access = memory_barrier.dstAccessMask;
+    memory_barrier.dstStageMask = vk::PipelineStageFlagBits2::eHost;
+    memory_barrier.dstAccessMask = vk::AccessFlagBits2::eHostRead;
+    FlushBarriers();
+    memory_barrier.dstStageMask = old_dst_stage;
+    memory_barrier.dstAccessMask = old_dst_access;
+}
+
 void Runtime::FlushBarriers() {
     BeforeImageAccess();
     vk::DependencyInfo dep_info{};
