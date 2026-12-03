@@ -186,7 +186,7 @@ def configure_xmem_driver(env, out):
         # RADV and libdrm must come from the same patched prefix. In particular,
         # system libdrm's default ANONONLY userptr flag rejects the guest memfd mappings.
         env['VK_DRIVER_FILES'] = str(runtime_manifest)
-        env.pop('VK_ICD_FILENAMES', None)
+        env['VK_ICD_FILENAMES'] = str(runtime_manifest)
         print(f'xmem: using bundled RADV and patched libdrm from {root}', flush=True)
         return
     print('xmem: bundled RADV/libdrm not found; host-pointer import may use an unpatched system libdrm',
