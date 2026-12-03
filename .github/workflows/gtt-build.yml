@@ -25,7 +25,7 @@ jobs:
             out/mesa-xmem-build
             out/libdrm-build
             out/meson-venv
-          key: ${{ runner.os }}-xmem-radv-mesa-26.3.1-libdrm-2.4.133-${{ hashFiles('packaging/radv-xmem/mesa.patch') }}
+          key: ${{ runner.os }}-xmem-radv-mesa-26.3.1-libdrm-2.4.133-${{ hashFiles('packaging/radv-xmem/mesa.patch', 'packaging/radv-xmem/patch-libdrm-userptr.py') }}
       - name: Cache C/C++ compilation
         uses: actions/cache@v4
         with:
@@ -44,6 +44,7 @@ jobs:
           python3 -m venv out/meson-venv
           out/meson-venv/bin/pip install --disable-pip-version-check meson==1.5.2
           git clone --depth 1 --branch libdrm-2.4.133 https://gitlab.freedesktop.org/mesa/drm.git out/libdrm-xmem
+          python3 packaging/radv-xmem/patch-libdrm-userptr.py
           out/meson-venv/bin/meson setup out/libdrm-build out/libdrm-xmem             --prefix="$PWD/out/radv-xmem" --libdir=lib             -Dtests=false -Dintel=disabled -Dradeon=disabled -Dnouveau=disabled -Dvmwgfx=disabled             -Dfreedreno=disabled -Dtegra=disabled -Damdgpu=enabled
           out/meson-venv/bin/meson install -C out/libdrm-build
           export PKG_CONFIG_PATH="$PWD/out/radv-xmem/lib/pkgconfig:$PWD/out/radv-xmem/share/pkgconfig:${PKG_CONFIG_PATH:-}"
