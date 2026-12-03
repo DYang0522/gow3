@@ -88,6 +88,8 @@ struct UniqueBuffer {
 };
 
 struct Buffer {
+    static constexpr u64 InvalidDirectMemoryOffset = ~u64{0};
+
     explicit Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes_,
                     MemoryType mem_type, std::string_view debug_name = "",
                     bool allow_shared_guest = true);
@@ -135,6 +137,8 @@ struct Buffer {
 
     VAddr cpu_addr = 0;
     size_t size_bytes = 0;
+    // Physical offset for an imported direct-memory arena, shared by guest VA aliases.
+    u64 direct_memory_offset = InvalidDirectMemoryOffset;
     std::span<u8> mapped_data{};
     bool is_coherent{};
     bool shared_guest_memory{};
