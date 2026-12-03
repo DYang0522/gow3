@@ -1254,29 +1254,113 @@ index ea78270..d126e14 100644
 +}
 +
 +static bool
-+radv_amdgpu_um_cpu_map(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_winsys_bo *bo, uint64_t offset,
-+                       uint64_t size, void *addr, int prot)
++radv_amdgpu_um_cpu_map(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um,
++                       struct radv_amdgpu_winsys_bo *bo, uint64_t offset, uint64_t size,
++                       void *addr, int prot)
 +{
++   const uint64_t start = (uintptr_t)addr;
++
++   if (!size || offset > bo->base.size || size > bo->base.size - offset ||
++       start > UINT64_MAX - size)
++      return false;
++
 +   if (!bo->um_paged)
 +      return mmap(addr, size, prot, MAP_SHARED | MAP_FIXED, bo->um_fd - 1, offset) != MAP_FAILED;
 +
 +   /*
-+    * The amdgpu DRM mmap offset is a fake GEM-object offset. It must point
-+    * exactly at the start of the GEM object; adding an in-page byte offset
-+    * makes drm_gem_object_lookup_at_offset() miss the object. This matters
-+    * when two Direct Memory mappings split one unified-memory pool page.
++    * amdgpu's mmap offset is a fake GEM-object offset. It must identify the
++    * exact beginning of the GEM object. A byte offset within a pool page is
++    * therefore not a valid mmap offset.
 +    *
-+    * Map the complete pool page at its guest-page-aligned host address
-+    * instead. Adjacent aliases that share this pool page then naturally
-+    * overlap the same host mapping and still refer to the same GEM page.
++    * Map the whole GEM page at the corresponding guest-page address. This
++    * preserves the shared backing when two guest aliases split one pool page.
++    * The guest VA and pool offset must have identical grain alignment, and
++    * the expanded mapping must stay inside the declared SPACE reservation.
 +    */
 +   const uint64_t grain = 1ull << bo->um_grain;
++   const uint64_t mask = grain - 1;
++   if (((start ^ offset) & mask) || start < (offset & mask))
++      return false;
++
++   const uint64_t first_in_page = offset & mask;
++   const uint64_t last_position = offset + size - 1;
++   const uint64_t last_in_page = last_position & mask;
++   const uint64_t last_page = last_position >> bo->um_grain;
++   if (last_page >= bo->um_page_count)
++      return false;
++
++   const uint64_t map_start = start - first_in_page;
++   const uint64_t last_map_start = start + size - 1 - last_in_page;
++   const uint64_t map_end = last_map_start + radv_amdgpu_um_page_size(bo, last_page);
++   if (map_end < last_map_start || map_start < um->space_start ||
++       map_end > um->space_end || um->space_end <= um->space_start)
++      return false;
++
++   /*
++    * Mapping a complete pool page can extend beyond this alias's requested
++    * range. Do not overwrite a neighbouring live alias unless that neighbour
++    * already maps the exact same pool bytes and is CPU mapped.
++    */
++   const uint64_t pool_page_start = offset - first_in_page;
++   struct radv_amdgpu_um_alias *overlap =
++      radv_amdgpu_um_first_overlap(um, map_start, map_end);
++   while (overlap) {
++      const uint64_t overlap_end = overlap->start + overlap->size;
++      uint64_t from, to;
++
++      if (overlap->start < start) {
++         from = MAX2(overlap->start, map_start);
++         to = MIN2(overlap_end, start);
++         if (from < to) {
++            const uint64_t delta = from - overlap->start;
++            if (!overlap->cpu || overlap->bo != bo ||
++                overlap->bo_offset > UINT64_MAX - delta ||
++                overlap->bo_offset + delta != pool_page_start + (from - map_start))
++               return false;
++         }
++      }
++
++      if (overlap_end > start + size) {
++         from = MAX2(overlap->start, start + size);
++         to = MIN2(overlap_end, map_end);
++         if (from < to) {
++            const uint64_t delta = from - overlap->start;
++            if (!overlap->cpu || overlap->bo != bo ||
++                overlap->bo_offset > UINT64_MAX - delta ||
++                overlap->bo_offset + delta != pool_page_start + (from - map_start))
++               return false;
++         }
++      }
++
++      overlap = radv_amdgpu_um_next_overlap(overlap, map_end);
++   }
++
++   /*
++    * Preflight every fake offset before changing any guest VMA. This catches
++    * invalid GEM-object offsets and short final-page mappings before the
++    * MAP_FIXED pass starts modifying the reserved address range.
++    */
 +   for (uint64_t done = 0; done < size;) {
 +      const uint64_t position = offset + done;
 +      const uint64_t page = position >> bo->um_grain;
-+      const uint64_t in_page = position & (grain - 1);
++      const uint64_t in_page = position & mask;
 +      const uint64_t page_size = radv_amdgpu_um_page_size(bo, page);
-+      const uint64_t map_addr = (uintptr_t)addr + done - in_page;
++      void *test = mmap(NULL, page_size, prot, MAP_SHARED, ws->fd,
++                        bo->um_page_maps[page]);
++      if (test == MAP_FAILED)
++         return false;
++      munmap(test, page_size);
++
++      const uint64_t n = MIN2(size - done, page_size - in_page);
++      done += n;
++   }
++
++   for (uint64_t done = 0; done < size;) {
++      const uint64_t position = offset + done;
++      const uint64_t page = position >> bo->um_grain;
++      const uint64_t in_page = position & mask;
++      const uint64_t page_size = radv_amdgpu_um_page_size(bo, page);
++      const uint64_t map_addr = start + done - in_page;
 +      if (mmap((void *)map_addr, page_size, prot, MAP_SHARED | MAP_FIXED, ws->fd,
 +               bo->um_page_maps[page]) == MAP_FAILED)
 +         return false;
@@ -1376,7 +1460,8 @@ index ea78270..d126e14 100644
 +   if (pool)
 +      bo = radv_amdgpu_um_pool_find(um, pool);
 +   const bool cpu = (prot & (PROT_READ | PROT_WRITE)) != 0;
-+   if (!bo || bo->base.is_virtual || offset + size > bo->base.size) {
++   if (!bo || bo->base.is_virtual || offset > bo->base.size || size > bo->base.size - offset ||
++       start > UINT64_MAX - size) {
 +      simple_mtx_unlock(&um->lock);
 +      free(alias);
 +      free(tail);
@@ -1405,7 +1490,7 @@ index ea78270..d126e14 100644
 +      }
 +   }
 +
-+   if (cpu && !radv_amdgpu_um_cpu_map(ws, bo, offset, size, addr, prot & (PROT_READ | PROT_WRITE))) {
++   if (cpu && !radv_amdgpu_um_cpu_map(ws, um, bo, offset, size, addr, prot & (PROT_READ | PROT_WRITE))) {
 +      simple_mtx_unlock(&um->lock);
 +      free(alias);
 +      free(tail);
