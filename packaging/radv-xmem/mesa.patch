@@ -280,6 +280,7 @@ index ea78270..d126e14 100644
 +   uint64_t bo_offset;
 +   struct radv_amdgpu_winsys_bo *bo;
 +   bool cpu;
++   int prot;
 +   bool card;
 +};
 +
@@ -1048,6 +1049,7 @@ index ea78270..d126e14 100644
 +         tail->bo_offset = alias->bo_offset + (end - alias->start);
 +         tail->bo = alias->bo;
 +         tail->cpu = alias->cpu;
++         tail->prot = alias->prot;
 +         tail->card = alias->card;
 +         alias->bo->um_aliases++;
 +         rb_tree_insert(&um->aliases, &tail->node, radv_amdgpu_um_alias_cmp);
@@ -1254,6 +1256,45 @@ index ea78270..d126e14 100644
 +}
 +
 +static bool
++radv_amdgpu_um_cpu_map_restore_edges(struct radv_amdgpu_um *um, uint64_t page_start,
++                                     uint64_t page_size, uint64_t request_start,
++                                     uint64_t request_end)
++{
++   const uint64_t page_end = page_start + page_size;
++   const uint64_t edge_starts[] = {page_start, MAX2(request_end, page_start)};
++   const uint64_t edge_ends[] = {MIN2(request_start, page_end), page_end};
++
++   for (unsigned edge = 0; edge < ARRAY_SIZE(edge_starts); edge++) {
++      uint64_t cursor = edge_starts[edge];
++      const uint64_t end = edge_ends[edge];
++      if (cursor >= end)
++         continue;
++
++      struct radv_amdgpu_um_alias *alias = radv_amdgpu_um_first_overlap(um, cursor, end);
++      while (alias) {
++         const uint64_t alias_end = alias->start + alias->size;
++         const uint64_t from = MAX2(alias->start, cursor);
++         const uint64_t to = MIN2(alias_end, end);
++
++         if (cursor < from && mprotect((void *)(uintptr_t)cursor, from - cursor, PROT_NONE))
++            return false;
++         if (from < to) {
++            if (!alias->cpu ||
++                mprotect((void *)(uintptr_t)from, to - from, alias->prot))
++               return false;
++            cursor = to;
++         }
++         alias = radv_amdgpu_um_next_overlap(alias, end);
++      }
++
++      if (cursor < end &&
++          mprotect((void *)(uintptr_t)cursor, end - cursor, PROT_NONE))
++         return false;
++   }
++   return true;
++}
++
++static bool
 +radv_amdgpu_um_cpu_map(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um *um,
 +                       struct radv_amdgpu_winsys_bo *bo, uint64_t offset, uint64_t size,
 +                       void *addr, int prot)
@@ -1363,6 +1404,8 @@ index ea78270..d126e14 100644
 +      const uint64_t map_addr = start + done - in_page;
 +      if (mmap((void *)map_addr, page_size, prot, MAP_SHARED | MAP_FIXED, ws->fd,
 +               bo->um_page_maps[page]) == MAP_FAILED)
++         return false;
++      if (!radv_amdgpu_um_cpu_map_restore_edges(um, map_addr, page_size, start, start + size))
 +         return false;
 +      const uint64_t n = MIN2(size - done, page_size - in_page);
 +      done += n;
@@ -1504,6 +1547,7 @@ index ea78270..d126e14 100644
 +   alias->bo_offset = offset;
 +   alias->bo = bo;
 +   alias->cpu = cpu;
++   alias->prot = prot & (PROT_READ | PROT_WRITE);
 +   alias->card = !(um->keep && (prot & VK_MEMORY_ALIAS_HIDDEN_BIT_RADV)) ||
 +                 radv_amdgpu_um_plain_covers(um, start, start + size);
 +   bo->um_aliases++;
