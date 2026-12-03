@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <magic_enum/magic_enum.hpp>
 #include "spartanport_copy.h"
@@ -69,7 +70,8 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     }
     // AMDGPU userptr imports are capped at 1 GiB by newer kernels. Keep xmem imports
     // at 512 MiB so the kernel never has to pin a full 1 GiB guest arena in one ioctl.
-    if (StreamMemory() == StreamPlacement::Xmem) {
+    const char* stream_memory = std::getenv("SPARTAN_STREAM_MEMORY");
+    if (stream_memory && std::strcmp(stream_memory, "xmem") == 0) {
         arena_page_bits = std::min<u64>(arena_page_bits, XMEM_ARENA_PAGE_BITS);
     }
     arena_page_size = u64{1} << arena_page_bits;
