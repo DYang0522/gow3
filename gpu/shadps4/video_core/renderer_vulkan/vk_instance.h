@@ -606,7 +606,6 @@ private:
     bool image_view_min_lod{};
     bool external_memory_host{};
     bool map_memory2{};
-    bool map_memory2{};
     bool shader_clock{};
     bool pipeline_executable_properties{}; // spartanport: SPARTAN_WAVE_STATS=1 (vk_wave_stats.h)
     bool amd_shader_info{};                // spartanport: with it, VK_AMD_shader_info when present
