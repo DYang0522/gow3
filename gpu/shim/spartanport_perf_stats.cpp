@@ -119,9 +119,17 @@ void Run(const Vulkan::Instance* instance) {
 }
 #else
 void Run(const Vulkan::Instance* instance) {
+    constexpr double GiB = 1024.0 * 1024.0 * 1024.0;
     while (true) {
         Sample s;
         s.gpu_name = std::string(instance->GetModelName());
+        // Linux previously left both VRAM fields at their default unknown values. Query
+        // VK_EXT_memory_budget just as the Windows sampler does, so RADV reports the
+        // discrete GPU's current local-heap usage and budget in the in-game overlay.
+        if (instance->CanReportMemoryUsage()) {
+            s.vram_used_gb = double(instance->GetDeviceMemoryUsage()) / GiB;
+            s.vram_total_gb = double(instance->GetDeviceMemoryBudgetNow()) / GiB;
+        }
         {
             std::scoped_lock lock{mutex};
             latest = std::move(s);
