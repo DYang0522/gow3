@@ -423,6 +423,8 @@ bool Instance::CreateDevice() {
                  image_2d_view_of_3d_features.sampler2DViewOf3D);
     }
     image_view_min_lod = add_extension(VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME);
+    external_memory_host = add_extension(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+    map_memory2 = add_extension(VK_KHR_MAP_MEMORY_2_EXTENSION_NAME);
     // xmem: host-imported guest buffers need VK_EXT_external_memory_host; the RADV
     // alias-space declaration uses VK_KHR_map_memory2 when the driver is still Vulkan 1.3.
     external_memory_host = add_extension(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
