@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
+#include <limits>
 #include <magic_enum/magic_enum.hpp>
 #include "spartanport_copy.h"
 #include "spartanport_toggles.h"
@@ -128,6 +129,47 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
     memory_tracker->InvalidateRegion(device_addr, size, [this, device_addr, size, assume_locks] {
         ReadMemory(device_addr, size, true, assume_locks);
     });
+}
+
+void BufferCache::UnmapGuestMemory(VAddr device_addr, u64 size) {
+    if (!size || device_addr > std::numeric_limits<VAddr>::max() - size) {
+        return;
+    }
+    const VAddr end = device_addr + size;
+    std::vector<Buffer*> affected;
+    for (auto& arena : arenas) {
+        if (!arena.IsSharedGuestMemory()) {
+            continue;
+        }
+        const VAddr arena_end = arena.cpu_addr + arena.size_bytes;
+        if (arena.cpu_addr < end && device_addr < arena_end) {
+            affected.push_back(&arena);
+        }
+    }
+    if (affected.empty()) {
+        return;
+    }
+
+    // VK_EXT_external_memory_host requires the imported host allocation to remain alive until
+    // VkDeviceMemory is freed. Finish every use before dropping the userptr BO, while the runtime
+    // still has the old guest mapping installed.
+    scheduler.Finish();
+    for (Buffer* arena : affected) {
+        for (auto& entry : address_space) {
+            if (entry == arena) {
+                entry = nullptr;
+            }
+        }
+        arena->buffer.Destroy();
+        arena->shared_guest_memory = false;
+        arena->mapped_data = {};
+    }
+
+    // The guest pages being unmapped/replaced no longer own the old GPU-dirty state. Other pages
+    // in the same imported arena remain valid and will be re-imported lazily.
+    gpu_modified_ranges.Subtract(device_addr, size);
+    memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
+    xmem_resident_ranges.Clear();
 }
 
 // spartanport: the game fills its per-frame buffers (constants, skinning output) sequentially and
@@ -497,6 +539,33 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 
     LOG_WARNING(Render, "Migrating arena");
 
+    // A merged arena must be sparse: importing it would overlap the still-live host imports
+    // of its source arenas, and sparse binds from a prior fallback arena cannot target a regular
+    // host-imported buffer. If either source is direct xmem, finish its GPU use, release the
+    // imported BO, and upload its guest pages into the new sparse arena on demand.
+    const auto retire_xmem = [this](const Buffer* source) {
+        if (!source || !source->IsSharedGuestMemory()) {
+            return;
+        }
+        auto* mutable_source = const_cast<Buffer*>(source);
+        gpu_modified_ranges.Subtract(mutable_source->cpu_addr, mutable_source->size_bytes);
+        memory_tracker->UnmarkRegionAsGpuModified(mutable_source->cpu_addr, mutable_source->size_bytes);
+        memory_tracker->MarkRegionAsCpuModified(mutable_source->cpu_addr, mutable_source->size_bytes, true);
+        mutable_source->buffer.Destroy();
+        mutable_source->shared_guest_memory = false;
+        mutable_source->mapped_data = {};
+    };
+    const bool migrate_xmem =
+        (first_arena && first_arena->IsSharedGuestMemory()) ||
+        (last_arena && last_arena->IsSharedGuestMemory());
+    if (migrate_xmem) {
+        scheduler.Finish();
+        retire_xmem(first_arena);
+        if (last_arena != first_arena) {
+            retire_xmem(last_arena);
+        }
+    }
+
     // A merged arena has a new Vulkan buffer device address. Rebuild xmem BDA
     // page-table entries lazily as guest ranges are requested from the new arena.
     xmem_resident_ranges.Clear();
@@ -508,7 +577,8 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
     const u64 base_block = first_addr >> block_shift;
     const u64 total_size = first_size + last_size;
     const u64 end_block = (first_addr + total_size) >> block_shift;
-    auto* new_arena = &arenas.emplace_back(instance, first_addr, total_size, MemoryType::Sparse);
+    const auto* new_arena =
+        &arenas.emplace_back(instance, first_addr, total_size, MemoryType::Sparse, "", false);
     auto* bind = BindsForArena(new_arena);
     resident_ranges.ForEachInRange(base_block, end_block, [&](const Backing& backing) {
         const u64 start = std::max(base_block, backing.start);
