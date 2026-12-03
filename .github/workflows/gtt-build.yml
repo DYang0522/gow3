@@ -18,6 +18,15 @@ jobs:
           submodules: recursive
       - name: Dependencies
         run: bash packaging/linux/ci-deps.sh
+      - name: Build xmem RADV
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y             bison flex glslang-tools python3-mako python3-pyyaml             libdrm-dev libdrm-amdgpu-dev libelf-dev             libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev             libxcb-randr0-dev libxcb-xfixes0-dev libxrandr-dev libxshmfence-dev             libwayland-dev wayland-protocols
+          rm -rf out/mesa-xmem out/radv-xmem
+          git clone --depth 1 --branch mesa-26.3.1 https://gitlab.freedesktop.org/mesa/mesa.git out/mesa-xmem
+          git -C out/mesa-xmem apply "$PWD/packaging/radv-xmem/mesa.patch"
+          meson setup out/mesa-xmem-build out/mesa-xmem             --prefix="$PWD/out/radv-xmem" --libdir=lib             --buildtype=release -Db_ndebug=true             -Dvulkan-drivers=amd -Dgallium-drivers=             -Dplatforms=x11,wayland -Dllvm=disabled             -Dgles1=disabled -Dgles2=disabled -Dopengl=false             -Dgbm=disabled -Dglx=disabled -Degl=disabled             -Dvideo-codecs= -Dvulkan-layers= -Dtools=
+          meson install -C out/mesa-xmem-build
       - name: Compile
         run: bash build.sh
       - name: Build AppImage
