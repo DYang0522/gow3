@@ -300,6 +300,26 @@ static void host_discard(uint64_t phys, uint64_t size) {
     fallocate(pool_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)phys,(off_t)size);
 }
 #endif
+/* Roll back a host VMA when the asynchronous GPU mapping hook rejects it.
+ * No GPU UNMAP hook is queued: the GPU mapping never became live. */
+void runtime_memory_gpu_map_failed(uintptr_t address, uint64_t size) {
+    if (!address || !size) return;
+    write_lock();
+    const uintptr_t end = address + align_up(size, PAGE);
+    if (end > address) {
+        size_t i = vma_index(address);
+        while (i < vma_count && vmas[i].start < end) {
+            uintptr_t a = vmas[i].start > address ? vmas[i].start : address;
+            uintptr_t b = vmas[i].end < end ? vmas[i].end : end;
+            if (a < b && vmas[i].kind != KIND_RESERVED)
+                host_unmap(a, b - a);
+            ++i;
+        }
+        drop_range(address, end);
+    }
+    write_unlock();
+}
+
 static void queue_hook(int kind, uintptr_t address, uint64_t size, uint64_t phys, int memory_kind) {
     if (kind==HOOK_MAP ? !hook_map : kind==HOOK_UNMAP ? !hook_unmap : !hook_invalidate) return;
     if (pending_count==sizeof(pending)/sizeof(*pending)) { fputs("STOP: GPU hook queue overflow\n",stderr); exit(21); }
