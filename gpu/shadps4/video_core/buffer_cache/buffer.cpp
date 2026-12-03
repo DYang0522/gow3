@@ -7,6 +7,7 @@
 
 #include "common/alignment.h"
 #include "common/assert.h"
+#include "common/debug.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
@@ -60,16 +61,15 @@ static StreamPlacement StreamMemory() {
 
 [[nodiscard]] VkMemoryPropertyFlags MemoryUsageRequiredVmaFlags(MemoryType type) {
     if (type == MemoryType::Stream && StreamMemory() == StreamPlacement::Gtt) {
-        return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
-               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        // GTT is system memory; RADV may not mark it DEVICE_LOCAL on a discrete GPU.
+        return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     }
     return 0;
 }
 
 [[nodiscard]] VkMemoryPropertyFlags MemoryUsagePreferredVmaFlags(MemoryType type) {
     if (type == MemoryType::Stream && StreamMemory() == StreamPlacement::Gtt) {
-        return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
-               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     }
     if (type == MemoryType::Stream && StreamMemory() == StreamPlacement::Cached) {
         return VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
@@ -191,13 +191,17 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
             const auto& heap = memory_properties.memoryHeaps[memory_type.heapIndex];
             const VkMemoryPropertyFlags flags =
                 static_cast<VkMemoryPropertyFlags>(memory_type.propertyFlags);
-            if ((flags & required) == required && heap.size >= GttHeapMinimum) {
+            const bool eligible = (flags & required) == required && heap.size >= GttHeapMinimum;
+            LOG_INFO(Render_Vulkan, "GTT probe: memory type {} heap {} MiB flags=0x{:x}{}",
+                     i, heap.size / (1024 * 1024), static_cast<u32>(flags),
+                     eligible ? " [eligible]" : "");
+            if (eligible) {
                 memory_type_bits |= 1u << i;
             }
         }
         ASSERT_MSG(memory_type_bits != 0,
-                   "SPARTAN_STREAM_MEMORY=gtt requires a HOST_VISIBLE|HOST_COHERENT|"
-                   "DEVICE_LOCAL Vulkan heap of at least 4 GiB");
+                   "SPARTAN_STREAM_MEMORY=gtt found no HOST_VISIBLE|HOST_COHERENT Vulkan "
+                   "memory type backed by a heap of at least 4 GiB; see GTT probe lines");
     }
     buffer.Create(buffer_ci, mem_type, &alloc_info, memory_type_bits);
 
