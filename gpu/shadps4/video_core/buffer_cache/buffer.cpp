@@ -389,11 +389,22 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
             .handleType = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,
             .pHostPointer = const_cast<void*>(host_pointer),
         };
-        const auto allocate_result = device.allocateMemory(vk::MemoryAllocateInfo{
+        // BufferCache arenas are created with SHADER_DEVICE_ADDRESS usage.
+        // Unlike VMA's regular allocation path, this explicit host-pointer
+        // import must also request DEVICE_ADDRESS allocation support.
+        const VkMemoryAllocateFlagsInfo address_flags{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
             .pNext = &import_info,
+            .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
+            .deviceMask = 0,
+        };
+        const vk::MemoryAllocateInfo allocate_info{
+            .pNext = with_bda ? static_cast<const void*>(&address_flags)
+                              : static_cast<const void*>(&import_info),
             .allocationSize = requirements.size,
             .memoryTypeIndex = memory_type,
-        });
+        };
+        const auto allocate_result = device.allocateMemory(allocate_info);
         ASSERT_MSG(allocate_result.result == vk::Result::eSuccess,
                    "xmem: host memory import allocation failed with {}",
                    vk::to_string(allocate_result.result));
