@@ -43,7 +43,7 @@ uint64_t runtime_memory_clamp(uintptr_t address, uint64_t size);
 int runtime_memory_region(uintptr_t address, uintptr_t* start, uintptr_t* end, int* mapped);
 void runtime_memory_gpu_protect(uintptr_t address, uint64_t size, int read, int write);
 typedef void (*RuntimeGpuRange)(uintptr_t address, uint64_t size);
-typedef void (*RuntimeGpuMap)(uintptr_t address, uint64_t size, uint64_t phys, int kind);
+typedef int (*RuntimeGpuMap)(uintptr_t address, uint64_t size, uint64_t phys, int kind);
 typedef int (*RuntimeGpuBackingWrite)(uint64_t phys, const void* data, uint64_t size);
 // runtime_kernel.c: one clock for guest and GPU timestamps
 uint64_t runtime_process_time_us(void);
@@ -97,22 +97,22 @@ void MemoryManager::SetRasterizer(Vulkan::Rasterizer* rasterizer_) {
     rasterizer = rasterizer_;
     // Existing guest mappings are replayed by the runtime when hooks are installed.
     runtime_memory_set_gpu_hooks(
-        [](uintptr_t address, uint64_t size, uint64_t phys, int kind) {
+        [](uintptr_t address, uint64_t size, uint64_t phys, int kind) -> int {
             auto* r = Memory::Instance()->GetRasterizer();
             if (kind == 2) {
                 if (!r->MapDirectMemory(address, size, phys)) {
                     LOG_ERROR(Render_Vulkan,
                               "xmem: Direct Memory alias failed at 0x{:x}, size=0x{:x}; refusing USERPTR fallback.",
                               address, size);
-                    runtime_memory_gpu_map_failed(address, size);
-                    return;
+                    return 0;
                 }
                 r->MapMemory(address, size);
                 r->RegisterMemory(address, size);
-            } else {
-                r->RegisterMemory(address, size);
-                r->MapMemory(address, size);
+                return 1;
             }
+            r->RegisterMemory(address, size);
+            r->MapMemory(address, size);
+            return 1;
         },
         [](uintptr_t address, uint64_t size) {
             auto* r = Memory::Instance()->GetRasterizer();
