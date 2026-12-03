@@ -1537,8 +1537,10 @@ bool Rasterizer::BindHelperWanted() {
     if (env && env[0]) {
         return env[0] == '1';
     }
-    // Measured neutral on 16 threads (docs/parallel_gpu.md): opt-in.
-    return false;
+    // The texture and buffer halves of BindResources are independent. Enable the
+    // helper on 8+ logical processors; on smaller CPUs the extra spinning worker can
+    // contend with the draw-recording thread. SPARTAN_TEXTURE_HELPER overrides this.
+    return std::thread::hardware_concurrency() >= 8;
 }
 
 bool Rasterizer::HelperEligible(const Pipeline* pipeline) const {
