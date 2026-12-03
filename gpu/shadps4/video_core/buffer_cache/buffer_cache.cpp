@@ -415,6 +415,18 @@ void PrintBufferStats() {
 }
 } // namespace
 
+void BufferCache::PrepareMemoryForGPUWrite(VAddr device_addr, u32 size) {
+    if (size == 0) {
+        return;
+    }
+    const u64 first_block = device_addr >> block_shift;
+    const u64 last_block = (device_addr + size - 1) >> block_shift;
+    const Buffer* arena = GetArena(first_block, last_block);
+    if (arena->IsSharedGuestMemory()) {
+        texture_cache.PrepareMemoryForGPUWrite(device_addr, size);
+    }
+}
+
 std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 size,
                                                         bool is_written, bool is_texel_buffer) {
     Vulkan::CpuScope cpu_scope{"BufferCache::ObtainBuffer"};
