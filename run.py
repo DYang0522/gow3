@@ -159,6 +159,40 @@ def pause_menu_args(game, out, mounts, language=None):
     return [part for path in made.values() for part in ('--pause-menu', str(path))]
 
 
+def configure_xmem_driver(env, out):
+    """Use the bundled patched RADV and libdrm together for guest host-pointer imports."""
+    if env.get('SPARTAN_STREAM_MEMORY', '').strip().lower() != 'xmem':
+        return
+    roots = (PORT / 'radv-xmem', PORT / 'out' / 'radv-xmem')
+    for root in roots:
+        lib_dir = root / 'lib'
+        icd_dir = root / 'share' / 'vulkan' / 'icd.d'
+        manifests = sorted(icd_dir.glob('radeon_icd*.json'))
+        libraries = sorted(lib_dir.glob('libvulkan_radeon.so*'))
+        if not manifests or not libraries:
+            continue
+        try:
+            manifest_data = json.loads(manifests[0].read_text(encoding='utf-8'))
+            # Meson may emit a prefix-relative or build-prefix library path. Pin it to
+            # this AppImage's relocated RADV library instead of relying on the build path.
+            manifest_data['ICD']['library_path'] = str(libraries[0].resolve())
+            runtime_manifest = out / 'radeon_icd.x86_64.json'
+            runtime_manifest.write_text(json.dumps(manifest_data), encoding='utf-8')
+        except (OSError, KeyError, ValueError) as error:
+            print(f'xmem: could not prepare bundled RADV manifest: {error}', flush=True)
+            return
+        previous = env.get('LD_LIBRARY_PATH', '')
+        env['LD_LIBRARY_PATH'] = f'{lib_dir}{os.pathsep}{previous}' if previous else str(lib_dir)
+        # RADV and libdrm must come from the same patched prefix. In particular,
+        # system libdrm's default ANONONLY userptr flag rejects the guest memfd mappings.
+        env['VK_DRIVER_FILES'] = str(runtime_manifest)
+        env.pop('VK_ICD_FILENAMES', None)
+        print(f'xmem: using bundled RADV and patched libdrm from {root}', flush=True)
+        return
+    print('xmem: bundled RADV/libdrm not found; host-pointer import may use an unpatched system libdrm',
+          flush=True)
+
+
 def main():
     args = sys.argv[1:]
     if len(args) >= 2 and args[0] == '--after':
@@ -202,6 +236,7 @@ def main():
     if reverted:
         print('Graphics: the last restart never reached the game; previous options restored', flush=True)
     env.update(graphics_options.environment(graphics))
+    configure_xmem_driver(env, out)
     if not env.get('SPARTAN_FSR411_DIR') and not (PORT / 'fsr4_411').is_dir() and (data / 'fsr4_411').is_dir():
         env['SPARTAN_FSR411_DIR'] = str(data / 'fsr4_411')
 
