@@ -169,6 +169,7 @@ void BufferCache::UnmapGuestMemory(VAddr device_addr, u64 size) {
         }
         arena->buffer.Destroy();
         arena->shared_guest_memory = false;
+        arena->direct_memory_offset = Buffer::InvalidDirectMemoryOffset;
         arena->mapped_data = {};
     }
 
@@ -539,9 +540,16 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
         if (!first_arena) {
             const u64 base_block = Common::AlignDownPow2<u64>(first_block, blocks_per_arena_page);
             const u64 num_pages = last_page - first_page + 1;
-            const auto* new_arena =
+            auto* new_arena =
                 &arenas.emplace_back(instance, base_block << block_shift,
                                      num_pages << arena_page_bits, MemoryType::Sparse);
+            if (new_arena->IsSharedGuestMemory()) {
+                u64 physical_offset{};
+                if (memory->GetDirectMemoryOffset(new_arena->cpu_addr, new_arena->size_bytes,
+                                                  physical_offset)) {
+                    new_arena->direct_memory_offset = physical_offset;
+                }
+            }
             address_space[first_page] = new_arena;
             address_space[last_page] = new_arena;
         }
@@ -564,6 +572,7 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
         memory_tracker->MarkRegionAsCpuModified(mutable_source->cpu_addr, mutable_source->size_bytes, true);
         mutable_source->buffer.Destroy();
         mutable_source->shared_guest_memory = false;
+        mutable_source->direct_memory_offset = Buffer::InvalidDirectMemoryOffset;
         mutable_source->mapped_data = {};
     };
     const bool migrate_xmem =
@@ -735,9 +744,13 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
         memory_tracker->ForEachUploadRange(
             device_addr, size, is_written,
             [&](u64 address, u64 range_size) {
+                const u64 alias_offset =
+                    arena->direct_memory_offset == Buffer::InvalidDirectMemoryOffset
+                        ? Buffer::InvalidDirectMemoryOffset
+                        : arena->direct_memory_offset + arena->Offset(address);
                 runtime.AccessBuffer(arena, arena->Offset(address), range_size,
                                      vk::PipelineStageFlagBits2::eHost,
-                                     vk::AccessFlagBits2::eHostWrite);
+                                     vk::AccessFlagBits2::eHostWrite, alias_offset);
             },
             [] {});
         // Image-backed texel-buffer aliases are separate VkImages and still need copying.
