@@ -24,8 +24,6 @@ VK_DEFINE_HANDLE(VmaAllocator)
 
 struct VmaAllocationInfo;
 
-namespace Vulkan { class Instance; }
-
 namespace VideoCore {
 
 /// Returns a GTT-compatible memory type when GTT mode is selected and the resource allows it.
@@ -59,7 +57,8 @@ struct UniqueBuffer {
         : device{other.device}, buffer{std::exchange(other.buffer, VK_NULL_HANDLE)},
           bda_addr{std::exchange(other.bda_addr, 0)},
           allocator{std::exchange(other.allocator, VK_NULL_HANDLE)},
-          allocation{std::exchange(other.allocation, VK_NULL_HANDLE)} {}
+          allocation{std::exchange(other.allocation, VK_NULL_HANDLE)},
+          imported_memory{std::exchange(other.imported_memory, VK_NULL_HANDLE)} {}
 
     UniqueBuffer& operator=(UniqueBuffer&& other) noexcept {
         if (this != &other) {
@@ -83,6 +82,7 @@ struct UniqueBuffer {
     vk::DeviceAddress bda_addr{};
     VmaAllocator allocator;
     VmaAllocation allocation{};
+    vk::DeviceMemory imported_memory{};
 };
 
 struct Buffer {
@@ -130,6 +130,7 @@ struct Buffer {
     size_t size_bytes = 0;
     std::span<u8> mapped_data{};
     bool is_coherent{};
+    bool shared_guest_memory{};
     MemoryType mem_type{MemoryType::DeviceLocal};
     UniqueBuffer buffer;
 };
