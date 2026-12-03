@@ -682,9 +682,13 @@ void TextureCache::ApplyBackingWrites() {
 }
 
 void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size, bool exact_size,
-                                           bool shared_guest) {
-    // Partial buffer writes still need the image's untouched bytes in guest memory.
-    ResolveReadbacks(address, max_size, true, ReadbackSource::GpuPartialWrite);
+                                           bool shared_guest, bool resolve_readbacks) {
+    // Partial buffer writes still need the image's untouched bytes in guest memory. For shared
+    // xmem writes this must be resolved before the GPU writer is recorded; the post-write
+    // invalidation passes resolve_readbacks=false so an old image cannot overwrite new guest data.
+    if (resolve_readbacks) {
+        ResolveReadbacks(address, max_size, true, ReadbackSource::GpuPartialWrite);
+    }
     // fp32-gcn1: a GPU fill or copy writes exactly [address, address + max_size). Every image in
     // there was overwritten, not only one that starts at address: the others kept their old
     // texels until evicted (no CPU write to fault on). An image only partly covered is refreshed
