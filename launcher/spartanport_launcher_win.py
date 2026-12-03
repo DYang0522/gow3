@@ -834,7 +834,8 @@ NO_MSAA_HINT = ("The game's 2-sample depth buffer, read as a texture by its ligh
 STREAM_MEMORY = [('cached', ('System RAM (cached, default)',)),
                  ('host', ('System RAM (uncached)',)),
                  ('device', ('GPU memory (previous behavior)',)),
-                 ('gtt', ('GPU shared memory (GTT)',))]
+                 ('gtt', ('GPU shared memory (GTT)',)),
+                 ('xmem', ('GPU shared guest memory (xmem/RADV)',))]
 FRAMES_QUEUED = [('1', ('1 (lowest latency)',)), ('2', ('2',)), ('0', ('Unlimited',))]
 UI_LANGUAGES = spartanport_lang.LANGUAGE_NAMES
 
