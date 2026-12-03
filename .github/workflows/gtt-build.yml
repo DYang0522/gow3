@@ -26,6 +26,13 @@ jobs:
             out/libdrm-build
             out/meson-venv
           key: ${{ runner.os }}-xmem-radv-mesa-26.3.1-libdrm-2.4.133-${{ hashFiles('packaging/radv-xmem/mesa.patch') }}
+      - name: Cache C/C++ compilation
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ${{ runner.os }}-ccache-gcc14-gpu-${{ hashFiles('gpu/CMakeLists.txt', 'gpu/**/*.cmake', 'gpu/**/*.h', 'gpu/**/*.cpp', 'gpu/**/*.c') }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-gcc14-gpu-
       - name: Dependencies
         run: bash packaging/linux/ci-deps.sh
       - name: Build xmem RADV
