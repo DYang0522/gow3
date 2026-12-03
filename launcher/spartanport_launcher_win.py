@@ -1318,14 +1318,36 @@ def game_environment(s):
     stream_memory = s.get('stream_memory', APP_DEFAULTS['stream_memory'])
     stream_memory = stream_memory if stream_memory in ('cached', 'host', 'device', 'gtt', 'xmem') else 'cached'
     env['SPARTAN_STREAM_MEMORY'] = stream_memory
-    if stream_memory == 'xmem' and not env.get('VK_DRIVER_FILES'):
+    if stream_memory == 'xmem':
+        # The Mesa manifest is generated with the CI install prefix embedded in
+        # library_path. That path does not exist inside the AppImage. Give the
+        # Vulkan loader a per-user manifest with an absolute path into this
+        # installation instead of pointing it at the build-time manifest.
         xmem_icd = PORT_DIR / 'radv-xmem' / 'share' / 'vulkan' / 'icd.d' / 'radeon_icd.x86_64.json'
         xmem_lib = PORT_DIR / 'radv-xmem' / 'lib'
         if xmem_icd.is_file():
-            # The ICD manifest resolves the bundled RADV library itself. Do not
-            # prepend its directory to LD_LIBRARY_PATH: doing so can replace the
-            # system Vulkan loader/WSI stack and make VK_KHR_surface disappear.
-            env['VK_DRIVER_FILES'] = str(xmem_icd)
+            try:
+                manifest = json.loads(xmem_icd.read_text(encoding='utf-8'))
+                icd = manifest['ICD']
+                driver_name = Path(icd['library_path']).name
+                driver_path = (xmem_lib / driver_name).resolve()
+                if not driver_path.is_file():
+                    raise FileNotFoundError(driver_path)
+                icd['library_path'] = str(driver_path)
+                runtime_icd = DATA_DIR / 'radv-xmem-icd.json'
+                DATA_DIR.mkdir(parents=True, exist_ok=True)
+                runtime_icd.write_text(json.dumps(manifest, indent=2) + '\\n', encoding='utf-8')
+                env['VK_DRIVER_FILES'] = str(runtime_icd)
+                env.pop('VK_ICD_FILENAMES', None)
+                # The prefix contains RADV and its private libdrm dependencies,
+                # not the Vulkan loader. Append it so the host loader and WSI
+                # libraries keep their normal precedence.
+                current_ld = env.get('LD_LIBRARY_PATH', '')
+                entries = [part for part in current_ld.split(os.pathsep) if part]
+                if str(xmem_lib) not in entries:
+                    env['LD_LIBRARY_PATH'] = os.pathsep.join(entries + [str(xmem_lib)])
+            except (OSError, KeyError, TypeError, ValueError) as error:
+                raise RuntimeError(f'xmem RADV setup failed: {error}') from error
     gpu_id = str(s.get('gpu_id', ''))
     env.pop('SPARTAN_GPU_ID', None)
     if gpu_id.isdigit():
