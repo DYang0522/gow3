@@ -492,6 +492,14 @@ public:
         return image_view_min_lod;
     }
 
+    bool IsExternalMemoryHostSupported() const {
+        return external_memory_host;
+    }
+
+    bool IsMapMemory2Supported() const {
+        return map_memory2;
+    }
+
     /// fp32-gcn1: returns whether VK_KHR_present_id and VK_KHR_present_wait are enabled.
     bool IsPresentWaitSupported() const {
         return present_wait;
@@ -597,6 +605,7 @@ private:
     bool image_2d_view_of_3d{};
     bool image_view_min_lod{};
     bool external_memory_host{};
+    bool map_memory2{};
     bool map_memory2{};
     bool shader_clock{};
     bool pipeline_executable_properties{}; // spartanport: SPARTAN_WAVE_STATS=1 (vk_wave_stats.h)
