@@ -55,7 +55,9 @@ declare -A seen
 bundle() {
     local elf=$1 line lib name
     while read -r line; do
-        lib=$(awk '/=> \//{print $3}' <<<"$line")
+        read -r _ arrow resolved _ <<<"$line"
+        [[ $arrow == "=>" && $resolved == /* ]] || continue
+        lib=$resolved
         [[ -n $lib ]] || continue
         name=$(basename -- "$lib")
         [[ ${seen[$name]:-} ]] && continue
@@ -70,160 +72,14 @@ bundle out/spartanport-probe
 # libstdc++/libgcc/libz come from the build host: the same glibc generation as the one that runs
 # the AppImage is assumed, and a newer libstdc++ than Mesa's is the safe direction.
 for name in libstdc++.so.6 libgcc_s.so.1; do
-    install -m755 "$(ldd out/gpu/libspartanportgpu.so | awk -v n="$name" '$1==n{print $3}')" "$appdir/usr/lib/$name"
-done
-# $ORIGIN/gpu is already the probe's RUNPATH; the libraries it needs sit in usr/lib via AppRun.
-find "$appdir/usr/lib" -name '*.so*' -exec strip --strip-unneeded {} + 2>/dev/null || true
-
-# The newest glibc symbol in the bundle is the oldest glibc players can have. Built on a rolling
-# distro it follows the host's and the AppImage stops starting on SteamOS, Debian and Fedora (#291):
-# release builds come from .github/workflows/linux-appimage.yml (Ubuntu 24.04). SPARTAN_MAX_GLIBC
-# raises the limit for local builds.
-max_glibc=${SPARTAN_MAX_GLIBC:-2.39}
-need=$(find "$appdir" -type f \( -name '*.so*' -o -perm -u+x \) -exec objdump -T {} + 2>/dev/null |
-       grep -o 'GLIBC_2\.[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1 || true)  # objdump fails on scripts
-if [[ $(printf '%s\n' "$need" "$max_glibc" | sort -V | tail -1) != "$max_glibc" ]]; then
-    echo "The bundle needs glibc $need, newer than $max_glibc: build on Ubuntu 24.04 (packaging/linux/ci-deps.sh) or set SPARTAN_MAX_GLIBC" >&2
-    exit 1
-fi
-echo "Minimum glibc: $need"
-
-tool=${APPIMAGETOOL:-$(command -v appimagetool || true)}
-if [[ -z $tool ]]; then
-    tool=out/appimagetool-x86_64.AppImage
-    [[ -x $tool ]] || {
-        curl -fL -o "$tool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-        chmod +x "$tool"
-    }
-fi
-mkdir -p dist
-# Written aside and moved over: replacing a running AppImage in place fails ("Text file busy").
-ARCH=x86_64 "$tool" --appimage-extract-and-run "$appdir" dist/spartanport-x86_64.AppImage.new
-mv -f dist/spartanport-x86_64.AppImage.new dist/spartanport-x86_64.AppImage
-ls -lh dist/spartanport-x86_64.AppImage
-
-declare -A seen
-bundle() {
-    local elf=$1 line lib name
-    while read -r line; do
-        lib=$(awk '/=> \//{print $3}' <<<"$line")
-        [[ -n $lib ]] || continue
-        name=$(basename -- "$lib")
-        [[ ${seen[$name]:-} ]] && continue
-        seen[$name]=1
-        [[ $name =~ $excluded ]] && continue
-        install -m755 "$lib" "$appdir/usr/lib/$name"
-        bundle "$lib"
-    done < <(ldd "$elf")
-}
-bundle out/gpu/libspartanportgpu.so
-bundle out/spartanport-probe
-# libstdc++/libgcc/libz come from the build host: the same glibc generation as the one that runs
-# the AppImage is assumed, and a newer libstdc++ than Mesa's is the safe direction.
-for name in libstdc++.so.6 libgcc_s.so.1; do
-    install -m755 "$(ldd out/gpu/libspartanportgpu.so | awk -v n="$name" '$1==n{print $3}')" "$appdir/usr/lib/$name"
-done
-# $ORIGIN/gpu is already the probe's RUNPATH; the libraries it needs sit in usr/lib via AppRun.
-find "$appdir/usr/lib" -name '*.so*' -exec strip --strip-unneeded {} + 2>/dev/null || true
-
-# The newest glibc symbol in the bundle is the oldest glibc players can have. Built on a rolling
-# distro it follows the host's and the AppImage stops starting on SteamOS, Debian and Fedora (#291):
-# release builds come from .github/workflows/linux-appimage.yml (Ubuntu 24.04). SPARTAN_MAX_GLIBC
-# raises the limit for local builds.
-max_glibc=${SPARTAN_MAX_GLIBC:-2.39}
-need=$(find "$appdir" -type f \( -name '*.so*' -o -perm -u+x \) -exec objdump -T {} + 2>/dev/null |
-       grep -o 'GLIBC_2\.[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1 || true)  # objdump fails on scripts
-if [[ $(printf '%s\n' "$need" "$max_glibc" | sort -V | tail -1) != "$max_glibc" ]]; then
-    echo "The bundle needs glibc $need, newer than $max_glibc: build on Ubuntu 24.04 (packaging/linux/ci-deps.sh) or set SPARTAN_MAX_GLIBC" >&2
-    exit 1
-fi
-echo "Minimum glibc: $need"
-
-tool=${APPIMAGETOOL:-$(command -v appimagetool || true)}
-if [[ -z $tool ]]; then
-    tool=out/appimagetool-x86_64.AppImage
-    [[ -x $tool ]] || {
-        curl -fL -o "$tool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-        chmod +x "$tool"
-    }
-fi
-mkdir -p dist
-# Written aside and moved over: replacing a running AppImage in place fails ("Text file busy").
-ARCH=x86_64 "$tool" --appimage-extract-and-run "$appdir" dist/spartanport-x86_64.AppImage.new
-mv -f dist/spartanport-x86_64.AppImage.new dist/spartanport-x86_64.AppImage
-ls -lh dist/spartanport-x86_64.AppImage
-
-declare -A seen
-bundle() {
-    local elf=$1 line lib name
-    while read -r line; do
-        lib=$(awk '/=> \//{print $3}' <<<"$line")
-        [[ -n $lib ]] || continue
-        name=$(basename -- "$lib")
-        [[ ${seen[$name]:-} ]] && continue
-        seen[$name]=1
-        [[ $name =~ $excluded ]] && continue
-        install -m755 "$lib" "$appdir/usr/lib/$name"
-        bundle "$lib"
-    done < <(ldd "$elf")
-}
-bundle out/gpu/libspartanportgpu.so
-bundle out/spartanport-probe
-# libstdc++/libgcc/libz come from the build host: the same glibc generation as the one that runs
-# the AppImage is assumed, and a newer libstdc++ than Mesa's is the safe direction.
-for name in libstdc++.so.6 libgcc_s.so.1; do
-    install -m755 "$(ldd out/gpu/libspartanportgpu.so | awk -v n="$name" '$1==n{print $3}')" "$appdir/usr/lib/$name"
-done
-# $ORIGIN/gpu is already the probe's RUNPATH; the libraries it needs sit in usr/lib via AppRun.
-find "$appdir/usr/lib" -name '*.so*' -exec strip --strip-unneeded {} + 2>/dev/null || true
-
-# The newest glibc symbol in the bundle is the oldest glibc players can have. Built on a rolling
-# distro it follows the host's and the AppImage stops starting on SteamOS, Debian and Fedora (#291):
-# release builds come from .github/workflows/linux-appimage.yml (Ubuntu 24.04). SPARTAN_MAX_GLIBC
-# raises the limit for local builds.
-max_glibc=${SPARTAN_MAX_GLIBC:-2.39}
-need=$(find "$appdir" -type f \( -name '*.so*' -o -perm -u+x \) -exec objdump -T {} + 2>/dev/null |
-       grep -o 'GLIBC_2\.[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1 || true)  # objdump fails on scripts
-if [[ $(printf '%s\n' "$need" "$max_glibc" | sort -V | tail -1) != "$max_glibc" ]]; then
-    echo "The bundle needs glibc $need, newer than $max_glibc: build on Ubuntu 24.04 (packaging/linux/ci-deps.sh) or set SPARTAN_MAX_GLIBC" >&2
-    exit 1
-fi
-echo "Minimum glibc: $need"
-
-tool=${APPIMAGETOOL:-$(command -v appimagetool || true)}
-if [[ -z $tool ]]; then
-    tool=out/appimagetool-x86_64.AppImage
-    [[ -x $tool ]] || {
-        curl -fL -o "$tool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-        chmod +x "$tool"
-    }
-fi
-mkdir -p dist
-# Written aside and moved over: replacing a running AppImage in place fails ("Text file busy").
-ARCH=x86_64 "$tool" --appimage-extract-and-run "$appdir" dist/spartanport-x86_64.AppImage.new
-mv -f dist/spartanport-x86_64.AppImage.new dist/spartanport-x86_64.AppImage
-ls -lh dist/spartanport-x86_64.AppImage
-
-declare -A seen
-bundle() {
-    local elf=$1 line lib name
-    while read -r line; do
-        lib=$(awk '/=> \//{print $3}' <<<"$line")
-        [[ -n $lib ]] || continue
-        name=$(basename -- "$lib")
-        [[ ${seen[$name]:-} ]] && continue
-        seen[$name]=1
-        [[ $name =~ $excluded ]] && continue
-        install -m755 "$lib" "$appdir/usr/lib/$name"
-        bundle "$lib"
-    done < <(ldd "$elf")
-}
-bundle out/gpu/libspartanportgpu.so
-bundle out/spartanport-probe
-# libstdc++/libgcc/libz come from the build host: the same glibc generation as the one that runs
-# the AppImage is assumed, and a newer libstdc++ than Mesa's is the safe direction.
-for name in libstdc++.so.6 libgcc_s.so.1; do
-    install -m755 "$(ldd out/gpu/libspartanportgpu.so | awk -v n="$name" '$1==n{print $3}')" "$appdir/usr/lib/$name"
+    lib_path=$(while read -r soname arrow resolved rest; do
+        if [[ $soname == "$name" && $arrow == "=>" ]]; then
+            printf '%s' "$resolved"
+            break
+        fi
+    done < <(ldd out/gpu/libspartanportgpu.so))
+    [[ -n $lib_path && -f $lib_path ]] || { echo "Missing required host library: $name" >&2; exit 1; }
+    install -m755 "$lib_path" "$appdir/usr/lib/$name"
 done
 # $ORIGIN/gpu is already the probe's RUNPATH; the libraries it needs sit in usr/lib via AppRun.
 find "$appdir/usr/lib" -name '*.so*' -exec strip --strip-unneeded {} + 2>/dev/null || true
