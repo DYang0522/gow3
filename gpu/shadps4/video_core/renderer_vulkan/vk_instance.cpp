@@ -963,29 +963,50 @@ void Instance::CollectToolingInfo() const {
 }
 
 u64 Instance::GetDeviceMemoryUsage() const {
-    vk::PhysicalDeviceMemoryBudgetPropertiesEXT memory_budget_props{};
-    vk::PhysicalDeviceMemoryProperties2 props = {
-        .pNext = &memory_budget_props,
-    };
-    physical_device.getMemoryProperties2(&props);
+    if (supports_memory_budget) {
+        vk::PhysicalDeviceMemoryBudgetPropertiesEXT memory_budget_props{};
+        vk::PhysicalDeviceMemoryProperties2 props = {
+            .pNext = &memory_budget_props,
+        };
+        physical_device.getMemoryProperties2(&props);
 
+        u64 total_usage = 0;
+        for (const size_t heap : valid_heaps) {
+            total_usage += memory_budget_props.heapUsage[heap];
+        }
+        return total_usage;
+    }
+
+    // Fallback for Vulkan drivers without VK_EXT_memory_budget: report this process's
+    // allocations tracked by VMA instead of leaving the overlay at N/A.
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(allocator, budgets);
     u64 total_usage = 0;
     for (const size_t heap : valid_heaps) {
-        total_usage += memory_budget_props.heapUsage[heap];
+        total_usage += budgets[heap].usage;
     }
     return total_usage;
 }
 
 u64 Instance::GetDeviceMemoryBudgetNow() const {
-    vk::PhysicalDeviceMemoryBudgetPropertiesEXT memory_budget_props{};
-    vk::PhysicalDeviceMemoryProperties2 props = {
-        .pNext = &memory_budget_props,
-    };
-    physical_device.getMemoryProperties2(&props);
+    if (supports_memory_budget) {
+        vk::PhysicalDeviceMemoryBudgetPropertiesEXT memory_budget_props{};
+        vk::PhysicalDeviceMemoryProperties2 props = {
+            .pNext = &memory_budget_props,
+        };
+        physical_device.getMemoryProperties2(&props);
 
+        u64 total_budget = 0;
+        for (const size_t heap : valid_heaps) {
+            total_budget += memory_budget_props.heapBudget[heap];
+        }
+        return total_budget;
+    }
+
+    // Without a driver budget, use the physical size of the device-local heaps.
     u64 total_budget = 0;
     for (const size_t heap : valid_heaps) {
-        total_budget += memory_budget_props.heapBudget[heap];
+        total_budget += memory_properties.memoryHeaps[heap].size;
     }
     return total_budget;
 }
