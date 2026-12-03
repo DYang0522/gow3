@@ -234,6 +234,12 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
 
 void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size) {
     Vulkan::CpuScope cpu_scope{"BufferCache::DownloadMemory"};
+    if (arena->IsSharedGuestMemory()) {
+        // xmem: GPU writes already land in the guest pages. The guest CPU must
+        // still be synchronized by the normal scheduler/page tracker, but no
+        // staging download or copy-back is needed.
+        return;
+    }
     boost::container::small_vector<vk::BufferCopy, 1> copies;
     u64 total_size_bytes = 0;
     const VAddr arena_base = arena->cpu_addr;
@@ -524,6 +530,9 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 
 void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_block) {
     Vulkan::CpuScope cpu_scope{"BufferCache::EnsureResident"};
+    if (arena->IsSharedGuestMemory()) {
+        return;
+    }
     u32 resident_blocks{};
     IntervalList bind_ranges;
     resident_ranges.ForEachGap(first_block, last_block + 1, [&](u64 start, u64 end) {
@@ -600,6 +609,11 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
 bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size,
                                     bool is_written, bool is_texel_buffer) {
     Vulkan::CpuScope cpu_scope{"BufferCache::SynchronizeMemory"};
+    if (arena->IsSharedGuestMemory()) {
+        // xmem: the Vulkan buffer is backed by the same host pages as guest
+        // memory. Skip guest->GPU/GPU->guest staging copies.
+        return false;
+    }
     boost::container::small_vector<vk::BufferCopy, 4> copies;
     size_t total_size_bytes{};
     const Buffer* src_buffer{};
