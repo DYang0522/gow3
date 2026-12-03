@@ -284,9 +284,12 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
 void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size) {
     Vulkan::CpuScope cpu_scope{"BufferCache::DownloadMemory"};
     if (arena->IsSharedGuestMemory()) {
-        // xmem: GPU writes already land in the guest pages. The guest CPU must
-        // still be synchronized by the normal scheduler/page tracker, but no
-        // staging download or copy-back is needed.
+        // xmem: GPU writes land in the guest pages directly. Wait before the guest
+        // CPU reads them, then retire both GPU-dirty trackers; otherwise CPU reads can
+        // race the GPU and the same range remains permanently marked as GPU-modified.
+        scheduler.Finish();
+        gpu_modified_ranges.Subtract(device_addr, size);
+        memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
         return;
     }
     boost::container::small_vector<vk::BufferCopy, 1> copies;
@@ -725,9 +728,18 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
                                     bool is_written, bool is_texel_buffer) {
     Vulkan::CpuScope cpu_scope{"BufferCache::SynchronizeMemory"};
     if (arena->IsSharedGuestMemory()) {
-        // xmem: guest buffer bytes are already shared with the GPU. Image-backed
-        // texel-buffer aliases are still separate VkImages and must be copied into
-        // this buffer before shader reads, just as on the ordinary sparse path.
+        // xmem: guest bytes are already the buffer's backing store, so there is no
+        // staging upload. We must still consume CPU-dirty ranges and establish a
+        // HOST_WRITE -> device dependency before the shader accesses those pages.
+        memory_tracker->ForEachUploadRange(
+            device_addr, size, is_written,
+            [&](u64 address, u64 range_size) {
+                runtime.AccessBuffer(arena, arena->Offset(address), range_size,
+                                     vk::PipelineStageFlagBits2::eHost,
+                                     vk::AccessFlagBits2::eHostWrite);
+            },
+            [] {});
+        // Image-backed texel-buffer aliases are separate VkImages and still need copying.
         if (is_texel_buffer && !is_written) {
             return SynchronizeMemoryFromImage(arena, device_addr, size);
         }
