@@ -833,7 +833,8 @@ NO_MSAA_HINT = ("The game's 2-sample depth buffer, read as a texture by its ligh
                 'any card.')
 STREAM_MEMORY = [('cached', ('System RAM (cached, default)',)),
                  ('host', ('System RAM (uncached)',)),
-                 ('device', ('GPU memory (previous behavior)',))]
+                 ('device', ('GPU memory (previous behavior)',)),
+                 ('gtt', ('GPU shared memory (GTT)',))]
 FRAMES_QUEUED = [('1', ('1 (lowest latency)',)), ('2', ('2',)), ('0', ('Unlimited',))]
 UI_LANGUAGES = spartanport_lang.LANGUAGE_NAMES
 
@@ -1314,7 +1315,7 @@ def game_environment(s):
             env[name] = s[key]
     # The saved UI choice wins over inherited diagnostic overrides, including when reverting.
     stream_memory = s.get('stream_memory', APP_DEFAULTS['stream_memory'])
-    env['SPARTAN_STREAM_MEMORY'] = stream_memory if stream_memory in ('cached', 'host', 'device') else 'cached'
+    env['SPARTAN_STREAM_MEMORY'] = stream_memory if stream_memory in ('cached', 'host', 'device', 'gtt') else 'cached'
     gpu_id = str(s.get('gpu_id', ''))
     env.pop('SPARTAN_GPU_ID', None)
     if gpu_id.isdigit():
