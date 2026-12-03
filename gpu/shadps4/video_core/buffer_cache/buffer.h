@@ -73,7 +73,8 @@ struct UniqueBuffer {
     }
 
     void Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
-                VmaAllocationInfo* out_alloc_info, u32 memory_type_bits = 0);
+                VmaAllocationInfo* out_alloc_info, u32 memory_type_bits = 0,
+                const void* host_pointer = nullptr, bool shared_guest = false);
 
     void Destroy();
 
