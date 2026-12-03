@@ -648,8 +648,12 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
                                     bool is_written, bool is_texel_buffer) {
     Vulkan::CpuScope cpu_scope{"BufferCache::SynchronizeMemory"};
     if (arena->IsSharedGuestMemory()) {
-        // xmem: the Vulkan buffer is backed by the same host pages as guest
-        // memory. Skip guest->GPU/GPU->guest staging copies.
+        // xmem: guest buffer bytes are already shared with the GPU. Image-backed
+        // texel-buffer aliases are still separate VkImages and must be copied into
+        // this buffer before shader reads, just as on the ordinary sparse path.
+        if (is_texel_buffer && !is_written) {
+            return SynchronizeMemoryFromImage(arena, device_addr, size);
+        }
         return false;
     }
     boost::container::small_vector<vk::BufferCopy, 4> copies;
