@@ -189,8 +189,9 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
         for (u32 i = 0; i < memory_properties.memoryTypeCount; ++i) {
             const auto& memory_type = memory_properties.memoryTypes[i];
             const auto& heap = memory_properties.memoryHeaps[memory_type.heapIndex];
-            if ((memory_type.propertyFlags & required) == required &&
-                heap.size >= GttHeapMinimum) {
+            const VkMemoryPropertyFlags flags =
+                static_cast<VkMemoryPropertyFlags>(memory_type.propertyFlags);
+            if ((flags & required) == required && heap.size >= GttHeapMinimum) {
                 memory_type_bits |= 1u << i;
             }
         }
