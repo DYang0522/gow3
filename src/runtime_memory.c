@@ -85,7 +85,7 @@ static unsigned char *backing_base; /* second view of the pool: host writes bypa
 static uint64_t flex_bitmap[FLEX_SPAN/PAGE/64];
 /* GPU hooks (spartanportgpu): notified outside the lock, in order, after each operation. */
 typedef void (*GpuRange)(uintptr_t address, uint64_t size);
-typedef void (*GpuMap)(uintptr_t address, uint64_t size, uint64_t phys, int kind);
+typedef int (*GpuMap)(uintptr_t address, uint64_t size, uint64_t phys, int kind);
 typedef int (*GpuBackingWrite)(uint64_t phys, const void *data, uint64_t size);
 static GpuMap hook_map;
 static GpuRange hook_unmap, hook_invalidate;
@@ -341,7 +341,7 @@ static void hook_order_init(void) {
     pthread_mutex_init(&hook_order,&attr);
     pthread_mutexattr_destroy(&attr);
 }
-static void flush_hooks(void) {
+static int flush_hooks(void) {
     pthread_once(&hook_order_once,hook_order_init);
     pthread_mutex_lock(&hook_order);
     for (;;) {
@@ -352,10 +352,16 @@ static void flush_hooks(void) {
         GpuMap map_hook = h.kind==HOOK_MAP ? hook_map : NULL;
         GpuRange range_hook = h.kind==HOOK_UNMAP ? hook_unmap : h.kind==HOOK_INVALIDATE ? hook_invalidate : NULL;
         write_unlock();
-        if (map_hook) map_hook(h.address,h.size,h.phys,h.memory_kind);
-        else if (range_hook) range_hook(h.address,h.size);
+        if (map_hook) {
+            if (!map_hook(h.address,h.size,h.phys,h.memory_kind)) {
+                runtime_memory_gpu_map_failed(h.address,h.size);
+                pthread_mutex_unlock(&hook_order);
+                return 0;
+            }
+        } else if (range_hook) range_hook(h.address,h.size);
     }
     pthread_mutex_unlock(&hook_order);
+    return 1;
 }
 static int flex_test(uint64_t page) { return (int)((flex_bitmap[page/64]>>(page%64))&1); }
 static void flex_set(uint64_t first, uint64_t count, int used) {
@@ -536,7 +542,7 @@ static ABI int32_t direct_map(void **out, uint64_t size, int prot, int flags, in
     write_lock();
     int32_t result=map_direct_locked(out,size,prot,flags,physical,alignment);
     write_unlock();
-    flush_hooks();
+    if (!flush_hooks() && !result) result = INVALID;
     if (!result) printf("Runtime: mapped direct memory %p, size=%" PRIu64 ", prot=0x%x\n", *out, size, prot);
     return result;
 }
