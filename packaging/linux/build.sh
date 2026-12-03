@@ -50,14 +50,12 @@ install -m644 packaging/linux/spartanport.desktop "$appdir/spartanport.desktop"
 install -m644 "$icon" "$appdir/spartanport.png"
 
 # Host-provided libraries: bundling any of these breaks drivers or the display connection.
-excluded='^(ld-linux.*|libc|libm|libdl|librt|libpthread|libresolv|libutil|libnsl|libanl|libvulkan|libGL|libGLX|libGLdispatch|libEGL|libOpenGL|libgbm|libdrm.*|libX11|libX11-xcb|libxcb.*|libXau|libXdmcp|libXext|libXfixes|libXrender|libXi|libXcursor|libXrandr|libwayland-.*|libasound|libudev|libpulse.*|libfontconfig|libfreetype|libOpenCL|libva.*|libvdpau|libvpl|libnvidia-.*|libcuda|libz|libstdc\+\+|libgcc_s)\.so([.][0-9]+)*
+excluded='^(ld-linux.*|libc|libm|libdl|librt|libpthread|libresolv|libutil|libnsl|libanl|libvulkan|libGL|libGLX|libGLdispatch|libEGL|libOpenGL|libgbm|libdrm.*|libX11|libX11-xcb|libxcb.*|libXau|libXdmcp|libXext|libXfixes|libXrender|libXi|libXcursor|libXrandr|libwayland-.*|libasound|libudev|libpulse.*|libfontconfig|libfreetype|libOpenCL|libva.*|libvdpau|libvpl|libnvidia-.*|libcuda|libz|libstdc\+\+|libgcc_s)\.so([.][0-9]+)*'
 declare -A seen
 bundle() {
     local elf=$1 line lib name
     while read -r line; do
-        read -r _ arrow resolved _ <<<"$line"
-        [[ $arrow == "=>" && $resolved == /* ]] || continue
-        lib=$resolved
+        lib=$(awk '/=> \//{print $3}' <<<"$line")
         [[ -n $lib ]] || continue
         name=$(basename -- "$lib")
         [[ ${seen[$name]:-} ]] && continue
@@ -72,14 +70,7 @@ bundle out/spartanport-probe
 # libstdc++/libgcc/libz come from the build host: the same glibc generation as the one that runs
 # the AppImage is assumed, and a newer libstdc++ than Mesa's is the safe direction.
 for name in libstdc++.so.6 libgcc_s.so.1; do
-    lib_path=$(while read -r soname arrow resolved rest; do
-        if [[ $soname == "$name" && $arrow == "=>" ]]; then
-            printf '%s' "$resolved"
-            break
-        fi
-    done < <(ldd out/gpu/libspartanportgpu.so))
-    [[ -n $lib_path && -f $lib_path ]] || { echo "Missing required host library: $name" >&2; exit 1; }
-    install -m755 "$lib_path" "$appdir/usr/lib/$name"
+    install -m755 "$(ldd out/gpu/libspartanportgpu.so | awk -v n="$name" '$1==n{print $3}')" "$appdir/usr/lib/$name"
 done
 # $ORIGIN/gpu is already the probe's RUNPATH; the libraries it needs sit in usr/lib via AppRun.
 find "$appdir/usr/lib" -name '*.so*' -exec strip --strip-unneeded {} + 2>/dev/null || true
