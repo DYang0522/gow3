@@ -102,6 +102,17 @@ static u32 GttMemoryTypeBits(const Vulkan::Instance& instance) {
     return memory_type_bits;
 }
 
+std::optional<u32> GetGttMemoryTypeIndex(const Vulkan::Instance& instance, u32 memory_type_bits) {
+    if (StreamMemory() != StreamPlacement::Gtt) {
+        return std::nullopt;
+    }
+    const u32 eligible_bits = GttMemoryTypeBits(instance) & memory_type_bits;
+    return FindMemoryType(instance.GetMemoryProperties(),
+                          vk::MemoryPropertyFlagBits::eHostVisible |
+                              vk::MemoryPropertyFlagBits::eHostCoherent,
+                          eligible_bits);
+}
+
 [[nodiscard]] VkMemoryPropertyFlags MemoryUsageRequiredVmaFlags(MemoryType type) {
     if (type == MemoryType::Stream && StreamMemory() == StreamPlacement::Gtt) {
         // GTT is system memory; RADV may not mark it DEVICE_LOCAL on a discrete GPU.
