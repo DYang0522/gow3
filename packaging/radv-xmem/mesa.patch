@@ -484,7 +484,7 @@ index ea78270..d126e14 100644
 +
 +   for (uint32_t i = 0; i < um->bo_count && num < max; i++) {
 +      struct radv_amdgpu_winsys_bo *bo = um->bos[i];
-+      if (bo->um_ws == ws)
++      if (bo->um_ws != ws)
 +         continue;
 +      handles[num].bo_handle = bo->bo_handle;
 +      handles[num].bo_priority = bo->priority;
