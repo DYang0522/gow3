@@ -1555,7 +1555,10 @@ index ea78270..d126e14 100644
 +
 +   simple_mtx_lock(&um->lock);
 +
-+   if (!(start >= um->space_start && end <= um->space_end) && !radv_amdgpu_um_first_overlap(um, start, end)) {
++   /* A declared guest VA range is only a reservation, not a backing BO.
++    * Build a mirror only when the range has explicit physical-page aliases.
++    * Otherwise let the normal userptr path import the actual host pages. */
++   if (!radv_amdgpu_um_first_overlap(um, start, end)) {
 +      simple_mtx_unlock(&um->lock);
 +      return VK_INCOMPLETE;
 +   }
