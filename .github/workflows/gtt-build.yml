@@ -1,0 +1,22 @@
+name: GTT stream build
+
+on:
+  push:
+    branches:
+      - gtt-stream-r9-290x
+
+permissions:
+  contents: read
+
+jobs:
+  linux-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Dependencies
+        run: bash packaging/linux/ci-deps.sh
+      - name: Compile
+        run: bash build.sh

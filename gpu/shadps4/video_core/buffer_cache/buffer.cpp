@@ -34,12 +34,12 @@ std::string_view BufferTypeName(MemoryType type) {
 }
 
 /// spartanport: where the stream buffer lives (SPARTAN_STREAM_MEMORY). Every draw copies its small
-/// read-only buffers from guest memory into it on the Vulkan recording thread. "device"
-/// (shadPS4's choice) is VRAM written through the PCIe BAR: cheap with AMD Smart Access Memory
-/// on a desktop, but on a laptop NVIDIA GPU these writes took half of that thread's time and
-/// it limited the frame rate. "cached" (default) is cached system memory the GPU reads over
-/// PCIe instead; "host" is uncached system memory.
-enum class StreamPlacement { Device, Host, Cached };
+/// read-only buffers from guest memory into it on the Vulkan recording thread. "device" uses
+/// host-visible VRAM, "cached" uses cached system memory, and "host" uses uncached system memory.
+/// "gtt" requires a host-visible, coherent, device-local heap: on RADV/AMD this selects GTT
+/// rather than ordinary host memory. StreamBuffer's ring watches protect regions until the GPU
+/// has finished reading them, so CPU writes into this allocation do not race in-flight draws.
+enum class StreamPlacement { Device, Host, Cached, Gtt };
 static StreamPlacement StreamMemory() {
     static const StreamPlacement placement = [] {
         const char* env = std::getenv("SPARTAN_STREAM_MEMORY");
@@ -47,12 +47,30 @@ static StreamPlacement StreamMemory() {
         if (value == "device") {
             return StreamPlacement::Device;
         }
-        return value == "host" ? StreamPlacement::Host : StreamPlacement::Cached;
+        if (value == "host") {
+            return StreamPlacement::Host;
+        }
+        if (value == "gtt") {
+            return StreamPlacement::Gtt;
+        }
+        return StreamPlacement::Cached;
     }();
     return placement;
 }
 
+[[nodiscard]] VkMemoryPropertyFlags MemoryUsageRequiredVmaFlags(MemoryType type) {
+    if (type == MemoryType::Stream && StreamMemory() == StreamPlacement::Gtt) {
+        return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    }
+    return 0;
+}
+
 [[nodiscard]] VkMemoryPropertyFlags MemoryUsagePreferredVmaFlags(MemoryType type) {
+    if (type == MemoryType::Stream && StreamMemory() == StreamPlacement::Gtt) {
+        return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    }
     if (type == MemoryType::Stream && StreamMemory() == StreamPlacement::Cached) {
         return VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     }
@@ -78,7 +96,8 @@ static StreamPlacement StreamMemory() {
 }
 
 [[nodiscard]] VmaMemoryUsage MemoryUsageVma(MemoryType type) {
-    if (type == MemoryType::Stream && StreamMemory() != StreamPlacement::Device) {
+    if (type == MemoryType::Stream && StreamMemory() != StreamPlacement::Device &&
+        StreamMemory() != StreamPlacement::Gtt) {
         return VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
     }
     switch (type) {
@@ -121,7 +140,7 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
             .flags =
                 VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT | bda_flag | MemoryUsageVmaFlags(mem_type),
             .usage = MemoryUsageVma(mem_type),
-            .requiredFlags = 0,
+            .requiredFlags = MemoryUsageRequiredVmaFlags(mem_type),
             .preferredFlags = MemoryUsagePreferredVmaFlags(mem_type),
             .pool = VK_NULL_HANDLE,
             .pUserData = nullptr,
