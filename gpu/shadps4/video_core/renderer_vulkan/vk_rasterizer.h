@@ -366,6 +366,7 @@ private:
         u64 offset;
         u32 size;
         bool is_written;
+        u64 alias_offset = ~u64{0};
     };
     boost::container::static_vector<BoundBuffer, Shader::NUM_BUFFERS> bound_buffers;
 
