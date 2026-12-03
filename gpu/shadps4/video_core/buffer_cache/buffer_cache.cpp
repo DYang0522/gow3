@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
+#include <limits>
 #include <magic_enum/magic_enum.hpp>
 #include "spartanport_copy.h"
 #include "spartanport_toggles.h"
@@ -165,7 +166,7 @@ void BufferCache::UnmapGuestMemory(VAddr device_addr, u64 size) {
     }
 
     // The guest pages being unmapped/replaced no longer own the old GPU-dirty state. Other pages
-    // in the same 1 GiB imported arena remain valid and will be re-imported lazily.
+    // in the same imported arena remain valid and will be re-imported lazily.
     gpu_modified_ranges.Subtract(device_addr, size);
     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
     xmem_resident_ranges.Clear();
