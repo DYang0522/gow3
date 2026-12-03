@@ -127,6 +127,9 @@ public:
     void InvalidateMemoryFromGPU(VAddr address, size_t max_size, bool exact_size = false,
                                  bool shared_guest = false, bool resolve_readbacks = true);
 
+    /// Materializes GPU-written cached images before a shared guest-memory buffer overwrites them.
+    void PrepareMemoryForGPUWrite(VAddr address, size_t size);
+
     /// Evicts any images that overlap the unmapped range.
     void UnmapMemory(VAddr cpu_addr, size_t size);
 
