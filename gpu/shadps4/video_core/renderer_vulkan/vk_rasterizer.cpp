@@ -2255,8 +2255,12 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                         : buffer->direct_memory_offset + offset;
                 bound_buffers.emplace_back(buffer, offset, size, desc.is_written, alias_offset);
                 if (desc.is_written) {
-                    // Raw storage-buffer writes can also make an aliased cached image stale.
-                    texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
+                    // Shared xmem buffers write directly into guest pages. Invalidate every
+                    // overlapping image view, not only views with the same base address.
+                    // Staged buffers retain the base-only rule because their writes have not
+                    // necessarily reached guest memory yet.
+                    texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size,
+                                                           buffer->IsSharedGuestMemory());
                 }
                 needs_barrier |=
                     runtime.IsBufferAccessed(buffer, offset, size, desc.is_written, alias_offset);
