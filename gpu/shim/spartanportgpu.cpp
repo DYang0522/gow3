@@ -38,6 +38,7 @@ int runtime_memory_is_mapped(uintptr_t address, uint64_t size);
 int runtime_memory_write_backing(uintptr_t address, const void* data, uint64_t size);
 uint64_t runtime_memory_direct_size(void);
 int runtime_memory_region_kind(uintptr_t address);
+void runtime_memory_gpu_map_failed(uintptr_t address, uint64_t size);
 uint64_t runtime_memory_clamp(uintptr_t address, uint64_t size);
 int runtime_memory_region(uintptr_t address, uintptr_t* start, uintptr_t* end, int* mapped);
 void runtime_memory_gpu_protect(uintptr_t address, uint64_t size, int read, int write);
@@ -98,7 +99,14 @@ void MemoryManager::SetRasterizer(Vulkan::Rasterizer* rasterizer_) {
     runtime_memory_set_gpu_hooks(
         [](uintptr_t address, uint64_t size, uint64_t phys, int kind) {
             auto* r = Memory::Instance()->GetRasterizer();
-            if (kind == 2 && r->MapDirectMemory(address, size, phys)) {
+            if (kind == 2) {
+                if (!r->MapDirectMemory(address, size, phys)) {
+                    LOG_ERROR(Render_Vulkan,
+                              "xmem: Direct Memory alias failed at 0x{:x}, size=0x{:x}; refusing USERPTR fallback.",
+                              address, size);
+                    runtime_memory_gpu_map_failed(address, size);
+                    return;
+                }
                 r->MapMemory(address, size);
                 r->RegisterMemory(address, size);
             } else {
