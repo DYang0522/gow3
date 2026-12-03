@@ -196,6 +196,7 @@ private:
         }
     };
     IntervalList<Backing> resident_ranges;
+    IntervalList<> xmem_resident_ranges;
 
     u32 arena_memory_type_index{};
     u32 block_size{};
