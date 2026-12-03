@@ -356,7 +356,7 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
         buffer = Vulkan::Check(device.createBuffer(buffer_ci));
         const auto requirements = device.getBufferMemoryRequirements(buffer);
 
-        VkMemoryHostPointerPropertiesEXT host_properties{
+        vk::MemoryHostPointerPropertiesEXT host_properties{};
             .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
             .pNext = nullptr,
             .memoryTypeBits = 0,
