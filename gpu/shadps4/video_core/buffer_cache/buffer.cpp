@@ -118,6 +118,8 @@ std::optional<u32> GetGttMemoryTypeIndex(const Vulkan::Instance& instance, u32 m
             return i;
         }
     }
+    LOG_WARNING(Render_Vulkan,
+                "GTT requested for BufferCache sparse backing, but the sparse resource has no compatible HOST_VISIBLE|HOST_COHERENT memory type; falling back to device-local VRAM");
     return std::nullopt;
 }
 
