@@ -67,6 +67,11 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
            (u64{2} << arena_page_bits) > instance.GetMaxBufferSize()) {
         --arena_page_bits;
     }
+    // AMDGPU userptr imports are capped at 1 GiB by newer kernels. Keep xmem imports
+    // at 512 MiB so the kernel never has to pin a full 1 GiB guest arena in one ioctl.
+    if (StreamMemory() == StreamPlacement::Xmem) {
+        arena_page_bits = std::min<u64>(arena_page_bits, XMEM_ARENA_PAGE_BITS);
+    }
     arena_page_size = u64{1} << arena_page_bits;
     num_arena_pages = u64{1} << (ADDRESS_SPACE_BITS - arena_page_bits);
     if (arena_page_bits != MAX_ARENA_PAGE_BITS) {
