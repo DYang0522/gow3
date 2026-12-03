@@ -499,7 +499,9 @@ public:
 
     /// Returns whether the device can report memory usage.
     bool CanReportMemoryUsage() const {
-        return supports_memory_budget;
+        // VK_EXT_memory_budget gives system-wide heap usage; VMA still provides this
+        // process's allocation usage when the driver does not expose the extension.
+        return !valid_heaps.empty();
     }
 
     /// Returns the amount of memory used.
