@@ -375,29 +375,19 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
         };
         buffer_ci.pNext = &external_buffer_info;
 
-        const VkBufferCreateInfo buffer_ci_unsafe = static_cast<VkBufferCreateInfo>(buffer_ci);
-        VkBuffer unsafe_buffer{};
-        VkResult result = vkCreateBuffer(static_cast<VkDevice>(device), &buffer_ci_unsafe, nullptr,
-                                         &unsafe_buffer);
-        ASSERT_MSG(result == VK_SUCCESS, "xmem: failed creating host-import buffer with {}", vk::to_string(vk::Result{result}));
-        buffer = vk::Buffer{unsafe_buffer};
-
-        VkMemoryRequirements requirements{};
-        vkGetBufferMemoryRequirements(static_cast<VkDevice>(device), unsafe_buffer, &requirements);
+        buffer = Vulkan::Check(device.createBuffer(buffer_ci));
+        const auto requirements = device.getBufferMemoryRequirements(buffer);
 
         VkMemoryHostPointerPropertiesEXT host_properties{
             .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
             .pNext = nullptr,
             .memoryTypeBits = 0,
         };
-        auto get_host_props = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
-            vkGetDeviceProcAddr(static_cast<VkDevice>(device), "vkGetMemoryHostPointerPropertiesEXT"));
-        ASSERT_MSG(get_host_props, "xmem: vkGetMemoryHostPointerPropertiesEXT is unavailable");
-        result = get_host_props(static_cast<VkDevice>(device),
-                                VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-                                host_pointer, &host_properties);
-        ASSERT_MSG(result == VK_SUCCESS && host_properties.memoryTypeBits != 0,
-                   "xmem: host pointer properties failed with {}", vk::to_string(vk::Result{result}));
+        const auto host_result = device.getMemoryHostPointerPropertiesEXT(
+            vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT, host_pointer,
+            &host_properties);
+        ASSERT_MSG(host_result == vk::Result::eSuccess && host_properties.memoryTypeBits != 0,
+                   "xmem: host pointer properties failed with {}", vk::to_string(host_result));
 
         const u32 allowed_bits = requirements.memoryTypeBits & host_properties.memoryTypeBits;
         u32 memory_type = UINT32_MAX;
@@ -411,27 +401,23 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
         }
         ASSERT_MSG(memory_type != UINT32_MAX, "xmem: no compatible memory type for host pointer");
 
-        const VkImportMemoryHostPointerInfoEXT import_info{
-            .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
-            .pNext = nullptr,
-            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+        const vk::ImportMemoryHostPointerInfoEXT import_info{
+            .handleType = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,
             .pHostPointer = const_cast<void*>(host_pointer),
         };
-        const VkMemoryAllocateInfo allocate_info{
-            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        const auto allocate_result = device.allocateMemory(vk::MemoryAllocateInfo{
             .pNext = &import_info,
             .allocationSize = requirements.size,
             .memoryTypeIndex = memory_type,
-        };
-        VkDeviceMemory imported{};
-        result = vkAllocateMemory(static_cast<VkDevice>(device), &allocate_info, nullptr, &imported);
-        imported_memory = vk::DeviceMemory{imported};
-        ASSERT_MSG(result == VK_SUCCESS, "xmem: host memory import allocation failed with {}",
-                   vk::to_string(vk::Result{result}));
-        result = vkBindBufferMemory(static_cast<VkDevice>(device), unsafe_buffer,
-                                    static_cast<VkDeviceMemory>(imported_memory), 0);
-        ASSERT_MSG(result == VK_SUCCESS, "xmem: failed binding host-imported memory with {}",
-                   vk::to_string(vk::Result{result}));
+        });
+        ASSERT_MSG(allocate_result.result == vk::Result::eSuccess,
+                   "xmem: host memory import allocation failed with {}",
+                   vk::to_string(allocate_result.result));
+        imported_memory = allocate_result.value;
+        const auto bind_result = device.bindBufferMemory(buffer, imported_memory, 0);
+        ASSERT_MSG(bind_result == vk::Result::eSuccess,
+                   "xmem: failed binding host-imported memory with {}",
+                   vk::to_string(bind_result));
 
         if (out_alloc_info) {
             out_alloc_info->memoryType = memory_type;
