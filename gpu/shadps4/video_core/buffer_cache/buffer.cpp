@@ -429,9 +429,10 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                 if (allocate_result.result != vk::Result::eSuccess) {
                     LOG_WARNING(Render_Vulkan,
                                 "xmem: host import failed for guest range {:#x}+{:#x} ({}); "
-                                "falling back to sparse residency",
+                                "falling back to sparse residency (type={} allowed=0x{:x} host_types=0x{:x} requirements={})",
                                 reinterpret_cast<uintptr_t>(host_pointer), buffer_ci.size,
-                                vk::to_string(allocate_result.result));
+                                vk::to_string(allocate_result.result), memory_type, allowed_bits,
+                                host_properties.memoryTypeBits, requirements.size);
                     make_sparse();
                 } else {
                     imported_memory = allocate_result.value;
