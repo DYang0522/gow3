@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstdlib>
+#include <mutex>
 #include <numeric>
 #include <string_view>
 
@@ -40,7 +41,7 @@ std::string_view BufferTypeName(MemoryType type) {
 /// "gtt" restricts allocations to HOST_VISIBLE|HOST_COHERENT memory types backed by a >=4 GiB
 /// Vulkan heap. On RADV/AMD this is intended to select GTT; the runtime probe below reports the
 /// actual Vulkan memory type and heap so that assumption can be checked.
-enum class StreamPlacement { Device, Host, Cached, Gtt };
+enum class StreamPlacement { Device, Host, Cached, Gtt, Xmem };
 
 static const char* StreamPlacementName(StreamPlacement placement) {
     switch (placement) {
@@ -52,6 +53,8 @@ static const char* StreamPlacementName(StreamPlacement placement) {
         return "cached";
     case StreamPlacement::Gtt:
         return "gtt";
+    case StreamPlacement::Xmem:
+        return "xmem";
     }
     return "unknown";
 }
@@ -67,6 +70,8 @@ static StreamPlacement StreamMemory() {
             selected = StreamPlacement::Host;
         } else if (value == "gtt") {
             selected = StreamPlacement::Gtt;
+        } else if (value == "xmem") {
+            selected = StreamPlacement::Xmem;
         }
         LOG_WARNING(Render_Vulkan, "Stream memory selection: SPARTAN_STREAM_MEMORY='{}' -> {}",
                  env ? env : "<unset>", StreamPlacementName(selected));
@@ -74,6 +79,143 @@ static StreamPlacement StreamMemory() {
     }();
     return placement;
 }
+
+namespace {
+
+constexpr VAddr XmemGuestBase = 0x10'0000'0000ULL;
+constexpr VAddr XmemGuestEnd = 0xfc'0000'0000ULL;
+constexpr u32 VK_STRUCTURE_TYPE_MEMORY_ALIAS_INFO_RADV_VALUE = 1000999001u;
+constexpr u32 VK_MEMORY_ALIAS_SPACE_BIT_RADV = 0x80000000u;
+
+struct VkMemoryAliasInfoRADV {
+    VkStructureType sType;
+    const void* pNext;
+    void* pAddress;
+    VkDeviceSize size;
+    u32 protection;
+};
+
+bool XmemRequested() {
+    return StreamMemory() == StreamPlacement::Xmem;
+}
+
+bool XmemDeclareGuestAddressSpace(const Vulkan::Instance& instance) {
+    static std::once_flag once;
+    static bool enabled = false;
+    std::call_once(once, [&] {
+        if (!XmemRequested()) {
+            return;
+        }
+        if (!instance.IsExternalMemoryHostSupported() || !instance.IsMapMemory2Supported()) {
+            LOG_WARNING(Render_Vulkan,
+                        "xmem requested but VK_EXT_external_memory_host or VK_KHR_map_memory2 is unavailable");
+            return;
+        }
+
+        const auto device = instance.GetDevice();
+        const auto& properties = instance.GetMemoryProperties();
+        u32 memory_type = UINT32_MAX;
+        for (u32 i = 0; i < properties.memoryTypeCount; ++i) {
+            const auto flags = properties.memoryTypes[i].propertyFlags;
+            if ((flags & (vk::MemoryPropertyFlagBits::eHostVisible |
+                          vk::MemoryPropertyFlagBits::eHostCoherent)) ==
+                (vk::MemoryPropertyFlagBits::eHostVisible |
+                 vk::MemoryPropertyFlagBits::eHostCoherent)) {
+                memory_type = i;
+                break;
+            }
+        }
+        if (memory_type == UINT32_MAX) {
+            LOG_WARNING(Render_Vulkan, "xmem requested but no HOST_VISIBLE|HOST_COHERENT memory type exists");
+            return;
+        }
+
+        const VkMemoryAllocateInfo allocate_info{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize = 64 * 1024,
+            .memoryTypeIndex = memory_type,
+        };
+        VkDeviceMemory anchor = VK_NULL_HANDLE;
+        if (vkAllocateMemory(static_cast<VkDevice>(device), &allocate_info, nullptr, &anchor) != VK_SUCCESS) {
+            LOG_WARNING(Render_Vulkan, "xmem: failed to allocate RADV alias anchor memory");
+            return;
+        }
+
+        auto map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(
+            vkGetDeviceProcAddr(static_cast<VkDevice>(device), "vkMapMemory2KHR"));
+        if (!map2) {
+            map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(
+                vkGetDeviceProcAddr(static_cast<VkDevice>(device), "vkMapMemory2"));
+        }
+        if (!map2) {
+            vkFreeMemory(static_cast<VkDevice>(device), anchor, nullptr);
+            LOG_WARNING(Render_Vulkan, "xmem: vkMapMemory2 entry point is unavailable");
+            return;
+        }
+
+        const VkMemoryAliasInfoRADV alias{
+            .sType = static_cast<VkStructureType>(VK_STRUCTURE_TYPE_MEMORY_ALIAS_INFO_RADV_VALUE),
+            .pNext = nullptr,
+            .pAddress = reinterpret_cast<void*>(XmemGuestBase),
+            .size = XmemGuestEnd - XmemGuestBase,
+            .protection = VK_MEMORY_ALIAS_SPACE_BIT_RADV,
+        };
+        const VkMemoryMapInfoKHR map_info{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+            .pNext = &alias,
+            .flags = 0,
+            .memory = anchor,
+            .offset = 0,
+            .size = 64 * 1024,
+        };
+        void* mapped = nullptr;
+        const VkResult result = map2(static_cast<VkDevice>(device), &map_info, &mapped);
+        if (result != VK_SUCCESS) {
+            vkFreeMemory(static_cast<VkDevice>(device), anchor, nullptr);
+            LOG_WARNING(Render_Vulkan,
+                        "xmem: RADV guest address-space declaration failed with {}",
+                        vk::to_string(vk::Result{result}));
+            return;
+        }
+
+        // RADV keeps the declared UM address-space state in the winsys, not in this
+        // allocation. Keep the tiny anchor alive until device teardown.
+        enabled = true;
+        LOG_WARNING(Render_Vulkan,
+                    "xmem: RADV unified-memory address space declared [{:#x}, {:#x})",
+                    XmemGuestBase, XmemGuestEnd);
+    });
+    return enabled;
+}
+
+bool XmemHostImportSupported(const Vulkan::Instance& instance, VAddr address, u64 size) {
+    if (!XmemDeclareGuestAddressSpace(instance)) {
+        return false;
+    }
+    const auto device = instance.GetDevice();
+    auto get_host_props = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
+        vkGetDeviceProcAddr(static_cast<VkDevice>(device), "vkGetMemoryHostPointerPropertiesEXT"));
+    if (!get_host_props) {
+        return false;
+    }
+    VkMemoryHostPointerPropertiesEXT props{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
+        .pNext = nullptr,
+        .memoryTypeBits = 0,
+    };
+    const VkResult result = get_host_props(
+        static_cast<VkDevice>(device), VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+        reinterpret_cast<void*>(address), &props);
+    if (result != VK_SUCCESS || props.memoryTypeBits == 0) {
+        LOG_WARNING(Render_Vulkan,
+                    "xmem: host pointer import probe failed at {:#x}, size={} KiB ({})",
+                    address, size / 1024, vk::to_string(vk::Result{result}));
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 static u32 GttMemoryTypeBits(const Vulkan::Instance& instance) {
     static const u32 memory_type_bits = [&instance] {
