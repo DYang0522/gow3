@@ -828,7 +828,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
             return !value || value[0] != '0';
         }();
         if (partial_views_enabled && !SpartanToggle::Disabled(SpartanToggle::PartialHeightViews) &&
-            (binding == BindingType::Texture || binding == BindingType::Storage) && native_reads &&
+            binding == BindingType::Texture && native_reads &&
             a.pixel_format != b.pixel_format && is_integer(a.pixel_format) &&
             lhs_block_size == rhs_block_size && a.pitch == b.pitch && a.tile_mode == b.tile_mode &&
             a.type == b.type && a.size.width <= b.size.width && a.size.height < b.size.height &&
