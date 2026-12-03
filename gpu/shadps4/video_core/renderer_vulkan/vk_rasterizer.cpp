@@ -1675,6 +1675,31 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         }
     }
 
+    // Direct xmem writes must first materialize every overlapping GPU-written image. Do this
+    // before texture binding (including the helper thread), because image readback changes layouts
+    // and must complete before the current draw/dispatch records its descriptors.
+    for (const auto* stage : pipeline->GetStages()) {
+        if (!stage) {
+            continue;
+        }
+        const PreparedStage* prepared = FindPreparedStage(*stage);
+        for (u32 buffer_index = 0; buffer_index < stage->buffers.size(); ++buffer_index) {
+            const auto& desc = stage->buffers[buffer_index];
+            if (!desc.is_written || desc.IsSpecial()) {
+                continue;
+            }
+            const auto sharp = prepared ? prepared->buffer_sharps[buffer_index]
+                                        : desc.GetSharp(*stage);
+            if (sharp.base_address == 0 || sharp.GetSize() == 0) {
+                continue;
+            }
+            const u32 size = memory->ClampRangeSize(sharp.base_address, sharp.GetSize());
+            if (size != 0) {
+                buffer_cache.PrepareMemoryForGPUWrite(sharp.base_address, size);
+            }
+        }
+    }
+
     // Bind resource buffers and textures.
     Shader::Backend::Bindings binding{};
     push_data = MakeUserData(Regs());
@@ -2261,16 +2286,9 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                         ? VideoCore::Buffer::InvalidDirectMemoryOffset
                         : buffer->direct_memory_offset + offset;
                 bound_buffers.emplace_back(buffer, offset, size, desc.is_written, alias_offset);
-                if (desc.is_written) {
-                    if (buffer->IsSharedGuestMemory()) {
-                        // Preserve untouched texels before the upcoming direct xmem write. This
-                        // must happen before the draw/dispatch is recorded, never in ResetBindings.
-                        texture_cache.ResolveReadbacks(vsharp.base_address, size, true,
-                                                       VideoCore::ReadbackSource::GpuPartialWrite);
-                    } else {
-                        // Staged-buffer writes are not in guest memory yet; retain the base rule.
-                        texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
-                    }
+                if (desc.is_written && !buffer->IsSharedGuestMemory()) {
+                    // Staged-buffer writes are not in guest memory yet; retain the base rule.
+                    texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
                 }
                 needs_barrier |=
                     runtime.IsBufferAccessed(buffer, offset, size, desc.is_written, alias_offset);
