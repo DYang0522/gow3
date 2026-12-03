@@ -494,7 +494,7 @@ CONTROLS_LAYOUT = 4  # settings layout: 4 = remappable keyboard stick directions
 APP_DEFAULTS = {'ui_language': 'en', 'ui_scale': 'auto', 'game_dir': os.environ.get('SPARTAN_GAME_DIR', str(PORT_DIR.parent / 'CUSA01623') if WINDOWS else ''), 'update_dir': '', 'experimental_upscaler': False,
                 'video_backend': 'auto', 'gamemode': False, 'mangohud': False, 'desktop_integration': True, 'user_dir': '',
                 'mods_dir': '', 'mods_enabled': True, 'patches_dir': '', 'language': '1',
-                'hdr': False, 'draw_pipe': '', 'readbacks': '', 'no_msaa': '', 'stream_memory': 'cached',
+                'hdr': False, 'draw_pipe': '', 'texture_helper': '', 'readbacks': '', 'no_msaa': '', 'stream_memory': 'cached',
                 'gpu_id': '', 'monitor': '', 'partial_height_views': True, 'disk_shaders': True, 'shader_prefetch': True, 'shader_notes': False, 'background_warmup': True, 'parallel_warmup': True, 'pipeline_binary_cache': True,
                 'perf_diag': False, 'frame_capture_key': False, 'frame_stats': False, 'gpu_profile': False,
                 'vk_validation': False, 'close_on_play': False, 'discord_rpc': False,
@@ -822,6 +822,8 @@ LANGUAGES = [('1', ('English', 'Английский')), ('8', ('Russian', 'Ру
              ('17', ('Portuguese (Brazil)', 'Португальский (Бразилия)'))]
 DRAW_PIPE = [('', ('Auto (8+ threads)', 'Авто (8+ потоков)')), ('1', ('On', 'Включён')),
              ('0', ('Off (more stable)', 'Выключен (стабильнее)'))]
+TEXTURE_HELPER = [('', ('Auto (8+ threads)', 'Авто (8+ потоков)')), ('1', ('On', 'Включён')),
+                  ('0', ('Off', 'Выключен'))]
 READBACKS = [('', ('Relaxed (default)', 'Relaxed (по умолчанию)')), ('0', ('Off', 'Выключены')),
              ('2', ('Precise',))]
 # SPARTAN_NO_MSAA: '' leaves the game's own default, off on AMD's and Intel's Windows drivers
@@ -1309,7 +1311,8 @@ def game_environment(s):
     env['SPARTAN_UI_LANGUAGE'] = s.get('ui_language') or windows_language()
     env['SPARTAN_DISCORD'] = '1' if s.get('discord_rpc') else '0'
     env['SPARTAN_HDR'] = '1' if s['hdr'] else '0'
-    for key, name in (('draw_pipe', 'SPARTAN_DRAW_PIPE'), ('readbacks', 'SPARTAN_READBACKS'), ('no_msaa', 'SPARTAN_NO_MSAA')):
+    for key, name in (('draw_pipe', 'SPARTAN_DRAW_PIPE'), ('texture_helper', 'SPARTAN_TEXTURE_HELPER'),
+                        ('readbacks', 'SPARTAN_READBACKS'), ('no_msaa', 'SPARTAN_NO_MSAA')):
         if s.get(key):
             env[name] = s[key]
     # The saved UI choice wins over inherited diagnostic overrides, including when reverting.
@@ -2201,6 +2204,11 @@ class Launcher:
                    restart=True)
         self.row(f, _('Two-stage GPU pipeline', 'Двухстадийный конвейер GPU'), self.choice(f, 'draw_pipe', 'app', DRAW_PIPE),
                  _('20–30% faster; switch it off if the game is unstable.', 'Быстрее на 20–30%; при нестабильности выключите.'))
+        self.row(f, _('Parallel texture binding', 'Параллельная привязка текстур'),
+                 self.choice(f, 'texture_helper', 'app', TEXTURE_HELPER),
+                 _('Binds textures on a helper thread while the main thread binds buffers. Auto enables it on 8+ logical processors.',
+                   'Привязывает текстуры во вспомогательном потоке, пока основной привязывает буферы. Авто включает при 8+ логических процессорах.'),
+                 restart=True)
         self.row(f, _('GPU readbacks', 'Чтение данных GPU'), self.choice(f, 'readbacks', 'app', READBACKS),
                  _('How exactly data the GPU writes is copied back for the game.',
                    'Насколько точно данные, записанные GPU, возвращаются игре.'))
