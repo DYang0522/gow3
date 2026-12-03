@@ -788,11 +788,12 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
 }
 
 bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
-                               bool check_read_access) {
+                               bool check_read_access, u64 alias_offset) {
+    const bool aliased = alias_offset != ~u64{0};
     const AddressRange range = {
-        .resource = reinterpret_cast<u64>(handle),
-        .range_start = offset,
-        .range_end = offset + size - 1,
+        .resource = aliased ? ~u64{0} : reinterpret_cast<u64>(handle),
+        .range_start = aliased ? alias_offset : offset,
+        .range_end = (aliased ? alias_offset : offset) + size - 1,
     };
     bool has_access = barrier_tracker.FindRange(range, Access::Write);
     if (check_read_access && !has_access) {
@@ -802,11 +803,13 @@ bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 
 }
 
 void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
-                           vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access) {
+                           vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access,
+                           u64 alias_offset) {
+    const bool aliased = alias_offset != ~u64{0};
     AddressRange range = {
-        .resource = reinterpret_cast<u64>(handle),
-        .range_start = offset,
-        .range_end = offset + size - 1,
+        .resource = aliased ? ~u64{0} : reinterpret_cast<u64>(handle),
+        .range_start = aliased ? alias_offset : offset,
+        .range_end = (aliased ? alias_offset : offset) + size - 1,
     };
 
     constexpr static vk::AccessFlags2 READ_MASK =
@@ -854,6 +857,8 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
         insert(Access::Read);
     }
 
+    // Reads also contribute their pipeline stage: a later write needs a WAR execution
+    // dependency even though no source access mask is required for that hazard.
     memory_barrier.srcStageMask |= src_stage;
     memory_barrier.srcAccessMask |= src_access & WRITE_MASK;
 }
