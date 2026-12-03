@@ -1322,8 +1322,10 @@ def game_environment(s):
         xmem_icd = PORT_DIR / 'radv-xmem' / 'share' / 'vulkan' / 'icd.d' / 'radeon_icd.x86_64.json'
         xmem_lib = PORT_DIR / 'radv-xmem' / 'lib'
         if xmem_icd.is_file():
+            # The ICD manifest resolves the bundled RADV library itself. Do not
+            # prepend its directory to LD_LIBRARY_PATH: doing so can replace the
+            # system Vulkan loader/WSI stack and make VK_KHR_surface disappear.
             env['VK_DRIVER_FILES'] = str(xmem_icd)
-            env['LD_LIBRARY_PATH'] = str(xmem_lib) + (os.pathsep + env['LD_LIBRARY_PATH'] if env.get('LD_LIBRARY_PATH') else '')
     gpu_id = str(s.get('gpu_id', ''))
     env.pop('SPARTAN_GPU_ID', None)
     if gpu_id.isdigit():
