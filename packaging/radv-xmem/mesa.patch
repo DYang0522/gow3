@@ -1264,7 +1264,7 @@ index ea78270..d126e14 100644
 +   const uint64_t edge_starts[] = {page_start, MAX2(request_end, page_start)};
 +   const uint64_t edge_ends[] = {MIN2(request_start, page_end), page_end};
 +
-+   for (unsigned edge = 0; edge < ARRAY_SIZE(edge_starts); edge++) {
++   for (unsigned edge = 0; edge < 2; edge++) {
 +      uint64_t cursor = edge_starts[edge];
 +      const uint64_t end = edge_ends[edge];
 +      if (cursor >= end)
