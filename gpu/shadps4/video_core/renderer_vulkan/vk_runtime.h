@@ -99,6 +99,9 @@ public:
 
     void FlushBarriers();
 
+    /// Makes prior GPU buffer writes available to CPU reads of imported guest pages.
+    void HostReadBarrier();
+
     /// spartanport: runs before this thread changes image state (layouts, pending image
     /// barriers): the rasterizer joins its texture binding helper there (BindHelper).
     void SetImageAccessHook(void (*hook)(void*), void* context) {
