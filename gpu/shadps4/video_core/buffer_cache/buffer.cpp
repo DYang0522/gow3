@@ -328,11 +328,17 @@ UniqueBuffer::~UniqueBuffer() {
 void UniqueBuffer::Destroy() {
     if (allocation) {
         vmaDestroyBuffer(allocator, buffer, allocation);
-    } else if (buffer) {
-        device.destroyBuffer(buffer);
+    } else {
+        if (buffer) {
+            device.destroyBuffer(buffer);
+        }
+        if (imported_memory) {
+            device.freeMemory(imported_memory);
+        }
     }
     buffer = VK_NULL_HANDLE;
     allocation = VK_NULL_HANDLE;
+    imported_memory = VK_NULL_HANDLE;
     bda_addr = 0;
 }
 
@@ -361,6 +367,8 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                    vk::to_string(vk::Result{result}));
         buffer = vk::Buffer{unsafe_buffer};
     } else {
+        const auto instance = Vulkan::Instance{0, false}; // unreachable placeholder
+        (void)instance;
         buffer_ci.flags |=
             vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency;
         buffer = Vulkan::Check(device.createBuffer(buffer_ci));
