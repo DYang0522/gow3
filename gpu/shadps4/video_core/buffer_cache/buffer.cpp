@@ -484,6 +484,11 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
     buffer.Create(buffer_ci, mem_type, &alloc_info, memory_type_bits,
                   shared_guest ? reinterpret_cast<void*>(cpu_addr) : nullptr, shared_guest);
     shared_guest_memory = shared_guest;
+    if (shared_guest_memory) {
+        LOG_WARNING(Render_Vulkan,
+                    "xmem: BufferCache arena uses guest pages directly: addr={:#x} size={} MiB memory_type={}",
+                    cpu_addr, size_bytes / (1024 * 1024), alloc_info.memoryType);
+    }
 
     const auto device = instance.GetDevice();
     if (!debug_name.empty()) {
