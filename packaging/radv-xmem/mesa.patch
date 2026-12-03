@@ -1282,15 +1282,18 @@ index ea78270..d126e14 100644
 +   struct radv_amdgpu_um_alias *alias, *tail;
 +
 +   if (um && (prot & VK_MEMORY_ALIAS_SPACE_BIT_RADV)) {
-+      if (!size || ((size | start) & 4095))
++      /* For SPACE aliases, pool carries VkMemoryAliasInfoRADV::size. The
++       * ordinary size argument is only the small anchor allocation mapped by
++       * vkMapMemory2 and must not limit the declared guest address range. */
++      if (!pool || ((pool | start) & 4095) || pool > UINT64_MAX - start)
 +         return VK_ERROR_MEMORY_MAP_FAILED;
 +      simple_mtx_lock(&um->lock);
-+      if (um->arena_handle && (um->space_start != start || um->space_end != start + size)) {
++      if (um->arena_handle && (um->space_start != start || um->space_end != start + pool)) {
 +         simple_mtx_unlock(&um->lock);
 +         return VK_ERROR_MEMORY_MAP_FAILED;
 +      }
 +      um->space_start = start;
-+      um->space_end = start + size;
++      um->space_end = start + pool;
 +      simple_mtx_unlock(&um->lock);
 +      return VK_SUCCESS;
 +   }
