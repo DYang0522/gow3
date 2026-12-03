@@ -20,3 +20,17 @@ jobs:
         run: bash packaging/linux/ci-deps.sh
       - name: Compile
         run: bash build.sh
+      - name: Build AppImage
+        run: |
+          PATH="$PWD/out/venv/bin:$PATH" bash packaging/linux/build.sh
+          cd dist
+          sha256sum spartanport-x86_64.AppImage > spartanport-x86_64.AppImage.sha256
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: spartanport-x86_64.AppImage
+          path: |
+            dist/spartanport-x86_64.AppImage
+            dist/spartanport-x86_64.AppImage.sha256
+          if-no-files-found: error
+          retention-days: 14
