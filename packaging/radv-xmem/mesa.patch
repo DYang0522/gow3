@@ -1276,7 +1276,9 @@ index ea78270..d126e14 100644
 +         const uint64_t from = MAX2(alias->start, cursor);
 +         const uint64_t to = MIN2(alias_end, end);
 +
-+         if (cursor < from && mprotect((void *)(uintptr_t)cursor, from - cursor, PROT_NONE))
++         if (cursor < from &&
++             mmap((void *)(uintptr_t)cursor, from - cursor, PROT_NONE,
++                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED)
 +            return false;
 +         if (from < to) {
 +            if (!alias->cpu ||
@@ -1288,7 +1290,8 @@ index ea78270..d126e14 100644
 +      }
 +
 +      if (cursor < end &&
-+          mprotect((void *)(uintptr_t)cursor, end - cursor, PROT_NONE))
++          mmap((void *)(uintptr_t)cursor, end - cursor, PROT_NONE,
++               MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED)
 +         return false;
 +   }
 +   return true;
