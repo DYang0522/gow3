@@ -1980,7 +1980,8 @@ void Rasterizer::ResetBindings(bool is_compute) {
             // xmem writes land in guest pages only when this draw/dispatch executes. A texture
             // bound by this pipeline may have been refreshed from the pre-write contents; mark
             // it dirty again now so the next use observes the completed buffer write.
-            texture_cache.InvalidateMemoryFromGPU(buffer->cpu_addr + offset, size, false, true);
+            texture_cache.InvalidateMemoryFromGPU(buffer->cpu_addr + offset, size, false, true,
+                                                  false);
         }
     }
     bound_images.clear();
@@ -2260,9 +2261,16 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                         ? VideoCore::Buffer::InvalidDirectMemoryOffset
                         : buffer->direct_memory_offset + offset;
                 bound_buffers.emplace_back(buffer, offset, size, desc.is_written, alias_offset);
-                if (desc.is_written && !buffer->IsSharedGuestMemory()) {
-                    // Staged-buffer writes are not in guest memory yet; retain the base rule.
-                    texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
+                if (desc.is_written) {
+                    if (buffer->IsSharedGuestMemory()) {
+                        // Preserve untouched texels before the upcoming direct xmem write. This
+                        // must happen before the draw/dispatch is recorded, never in ResetBindings.
+                        texture_cache.ResolveReadbacks(vsharp.base_address, size, true,
+                                                       VideoCore::ReadbackSource::GpuPartialWrite);
+                    } else {
+                        // Staged-buffer writes are not in guest memory yet; retain the base rule.
+                        texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
+                    }
                 }
                 needs_barrier |=
                     runtime.IsBufferAccessed(buffer, offset, size, desc.is_written, alias_offset);
