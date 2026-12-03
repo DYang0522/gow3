@@ -1315,7 +1315,14 @@ def game_environment(s):
             env[name] = s[key]
     # The saved UI choice wins over inherited diagnostic overrides, including when reverting.
     stream_memory = s.get('stream_memory', APP_DEFAULTS['stream_memory'])
-    env['SPARTAN_STREAM_MEMORY'] = stream_memory if stream_memory in ('cached', 'host', 'device', 'gtt', 'xmem') else 'cached'
+    stream_memory = stream_memory if stream_memory in ('cached', 'host', 'device', 'gtt', 'xmem') else 'cached'
+    env['SPARTAN_STREAM_MEMORY'] = stream_memory
+    if stream_memory == 'xmem' and not env.get('VK_DRIVER_FILES'):
+        xmem_icd = PORT_DIR / 'radv-xmem' / 'share' / 'vulkan' / 'icd.d' / 'radeon_icd.x86_64.json'
+        xmem_lib = PORT_DIR / 'radv-xmem' / 'lib'
+        if xmem_icd.is_file():
+            env['VK_DRIVER_FILES'] = str(xmem_icd)
+            env['LD_LIBRARY_PATH'] = str(xmem_lib) + (os.pathsep + env['LD_LIBRARY_PATH'] if env.get('LD_LIBRARY_PATH') else '')
     gpu_id = str(s.get('gpu_id', ''))
     env.pop('SPARTAN_GPU_ID', None)
     if gpu_id.isdigit():
