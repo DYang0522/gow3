@@ -287,6 +287,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
         // xmem: GPU writes land in the guest pages directly. Wait before the guest
         // CPU reads them, then retire both GPU-dirty trackers; otherwise CPU reads can
         // race the GPU and the same range remains permanently marked as GPU-modified.
+        runtime.HostReadBarrier();
         scheduler.Finish();
         gpu_modified_ranges.Subtract(device_addr, size);
         memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
