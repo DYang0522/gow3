@@ -99,6 +99,15 @@ bool XmemRequested() {
     return StreamMemory() == StreamPlacement::Xmem;
 }
 
+// AMD's SVM/XNACK page-fault path is only supported on GFX9+.
+// Hawaii/R9 290X is GFX7, so direct xmem host-page mappings turn GPU
+// accesses into unrecoverable VM faults. Keep the xmem setting selectable,
+// but use the already-implemented GTT sparse backing on this hardware.
+bool XmemGttFallback(const Vulkan::Instance& instance) {
+    return StreamMemory() == StreamPlacement::Xmem &&
+           instance.GetVendorID() == 0x1002 && instance.GetDeviceID() == 0x67b0;
+}
+
 bool XmemDeclareGuestAddressSpace(const Vulkan::Instance& instance) {
     static std::once_flag once;
     static bool enabled = false;
@@ -233,7 +242,7 @@ static u32 GttMemoryTypeBits(const Vulkan::Instance& instance) {
 }
 
 std::optional<u32> GetGttMemoryTypeIndex(const Vulkan::Instance& instance, u32 memory_type_bits) {
-    if (StreamMemory() != StreamPlacement::Gtt) {
+    if (StreamMemory() != StreamPlacement::Gtt && !XmemGttFallback(instance)) {
         return std::nullopt;
     }
     const u32 eligible_bits = GttMemoryTypeBits(instance) & memory_type_bits;
@@ -475,10 +484,12 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
     // Probe as soon as the first Buffer is created, not only when a StreamBuffer happens to be
     // allocated. This makes the selected mode and available heaps visible in every game log.
     const StreamPlacement stream_placement = StreamMemory();
+    const bool xmem_gtt_fallback = XmemGttFallback(instance);
     const u32 gtt_memory_type_bits =
-        stream_placement == StreamPlacement::Gtt ? GttMemoryTypeBits(instance) : 0;
+        (stream_placement == StreamPlacement::Gtt || xmem_gtt_fallback) ? GttMemoryTypeBits(instance) : 0;
     u32 memory_type_bits{};
-    if (mem_type == MemoryType::Stream && stream_placement == StreamPlacement::Gtt) {
+    if (mem_type == MemoryType::Stream &&
+        (stream_placement == StreamPlacement::Gtt || xmem_gtt_fallback)) {
         memory_type_bits = gtt_memory_type_bits;
         ASSERT_MSG(memory_type_bits != 0,
                    "SPARTAN_STREAM_MEMORY=gtt found no HOST_VISIBLE|HOST_COHERENT Vulkan "
@@ -486,9 +497,15 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
     }
     VmaAllocationInfo alloc_info{};
     const bool shared_guest =
-        mem_type == MemoryType::Sparse && XmemHostImportSupported(instance, cpu_addr, size_bytes);
+        mem_type == MemoryType::Sparse && !xmem_gtt_fallback &&
+        XmemHostImportSupported(instance, cpu_addr, size_bytes);
     buffer.Create(buffer_ci, mem_type, &alloc_info, memory_type_bits,
                   shared_guest ? reinterpret_cast<void*>(cpu_addr) : nullptr, shared_guest);
+    if (xmem_gtt_fallback && mem_type == MemoryType::Sparse) {
+        LOG_WARNING(Render_Vulkan,
+                    "xmem: direct host-page mapping is disabled on AMD Hawaii/GFX7; "
+                    "using GTT-backed sparse residency instead");
+    }
     shared_guest_memory = shared_guest &&
                           static_cast<VkDeviceMemory>(buffer.imported_memory) != VK_NULL_HANDLE;
     if (shared_guest_memory) {
