@@ -14,6 +14,9 @@ mkdir -p "$share/bin/gpu" "$appdir/usr/lib"
 
 install -m755 out/spartanport-probe out/spartanport-gpu-capabilities "$share/bin/"
 install -m755 out/gpu/libspartanportgpu.so "$share/bin/gpu/"
+if [[ -d out/radv-xmem ]]; then
+    cp -a out/radv-xmem "$share/radv-xmem"
+fi
 cp run.py "$share/"
 cp -r scripts patches "$share/"
 mkdir -p "$share/launcher"
