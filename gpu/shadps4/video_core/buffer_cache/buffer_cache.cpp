@@ -88,10 +88,28 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     block_shift = std::bit_width(block_size) - 1;
     blocks_per_arena_page = arena_page_size / block_size;
     blocks_per_arena_page_shift = arena_page_bits - block_shift;
-    arena_memory_type_index =
-        FindMemoryType(instance.GetMemoryProperties(), vk::MemoryPropertyFlagBits::eDeviceLocal,
-                       reqs.memoryTypeBits)
-            .value();
+    if (const auto gtt_type = GetGttMemoryTypeIndex(instance, reqs.memoryTypeBits)) {
+        arena_memory_type_index = *gtt_type;
+        const auto& properties = instance.GetMemoryProperties();
+        const auto& type = properties.memoryTypes[arena_memory_type_index];
+        const auto& heap = properties.memoryHeaps[type.heapIndex];
+        LOG_WARNING(Render_Vulkan,
+                    "BufferCache sparse backing selected GTT: memory_type={} heap={} heap_size={} MiB flags=0x{:x}",
+                    arena_memory_type_index, type.heapIndex, heap.size / (1024 * 1024),
+                    static_cast<u32>(type.propertyFlags));
+    } else {
+        arena_memory_type_index =
+            FindMemoryType(instance.GetMemoryProperties(), vk::MemoryPropertyFlagBits::eDeviceLocal,
+                           reqs.memoryTypeBits)
+                .value();
+        const auto& properties = instance.GetMemoryProperties();
+        const auto& type = properties.memoryTypes[arena_memory_type_index];
+        const auto& heap = properties.memoryHeaps[type.heapIndex];
+        LOG_WARNING(Render_Vulkan,
+                    "BufferCache sparse backing selected device-local memory: memory_type={} heap={} heap_size={} MiB flags=0x{:x}",
+                    arena_memory_type_index, type.heapIndex, heap.size / (1024 * 1024),
+                    static_cast<u32>(type.propertyFlags));
+    }
 
     const u64 bda_pagetable_size =
         (blocks_per_arena_page * num_arena_pages) * sizeof(vk::DeviceAddress);
@@ -517,6 +535,23 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         .memoryTypeIndex = arena_memory_type_index,
     };
     const auto device_memory = Vulkan::Check(instance.GetDevice().allocateMemory(alloc_info));
+
+    static std::atomic<bool> logged_backing_allocation{false};
+    if (!logged_backing_allocation.exchange(true, std::memory_order_relaxed)) {
+        const auto& properties = instance.GetMemoryProperties();
+        const auto& type = properties.memoryTypes[arena_memory_type_index];
+        const auto& heap = properties.memoryHeaps[type.heapIndex];
+        const auto flags = static_cast<VkMemoryPropertyFlags>(type.propertyFlags);
+        const bool gtt_backing =
+            (flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
+                (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) &&
+            heap.size >= VkDeviceSize{4} * 1024 * 1024 * 1024;
+        LOG_WARNING(Render_Vulkan,
+                    "BufferCache sparse backing allocation: placement={} size={} MiB memory_type={} heap={} heap_size={} MiB flags=0x{:x}",
+                    gtt_backing ? "gtt" : "device-local", (resident_blocks << block_shift) / (1024 * 1024),
+                    arena_memory_type_index, type.heapIndex, heap.size / (1024 * 1024),
+                    static_cast<u32>(flags));
+    }
 
     boost::container::small_vector<vk::BufferCopy, 8> copies;
     const auto staging =
