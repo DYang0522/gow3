@@ -68,7 +68,7 @@ static StreamPlacement StreamMemory() {
         } else if (value == "gtt") {
             selected = StreamPlacement::Gtt;
         }
-        LOG_INFO(Render_Vulkan, "Stream memory selection: SPARTAN_STREAM_MEMORY='{}' -> {}",
+        LOG_WARNING(Render_Vulkan, "Stream memory selection: SPARTAN_STREAM_MEMORY='{}' -> {}",
                  env ? env : "<unset>", StreamPlacementName(selected));
         return selected;
     }();
@@ -87,7 +87,7 @@ static u32 GttMemoryTypeBits(const Vulkan::Instance& instance) {
             const auto& heap = memory_properties.memoryHeaps[type.heapIndex];
             const auto flags = static_cast<VkMemoryPropertyFlags>(type.propertyFlags);
             const bool eligible = (flags & required) == required && heap.size >= GttHeapMinimum;
-            LOG_INFO(Render_Vulkan,
+            LOG_WARNING(Render_Vulkan,
                      "GTT probe: memory_type={} heap={} heap_size={} MiB flags=0x{:x} eligible={}",
                      i, type.heapIndex, heap.size / (1024 * 1024), static_cast<u32>(flags),
                      eligible ? "yes" : "no");
@@ -95,7 +95,7 @@ static u32 GttMemoryTypeBits(const Vulkan::Instance& instance) {
                 eligible_bits |= 1u << i;
             }
         }
-        LOG_INFO(Render_Vulkan, "GTT probe result: eligible memory type mask=0x{:x}",
+        LOG_WARNING(Render_Vulkan, "GTT probe result: eligible memory type mask=0x{:x}",
                  eligible_bits);
         return eligible_bits;
     }();
@@ -259,7 +259,7 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
             if (actual_type < memory_properties.memoryTypeCount) {
                 const auto& actual_memory_type = memory_properties.memoryTypes[actual_type];
                 const auto& actual_heap = memory_properties.memoryHeaps[actual_memory_type.heapIndex];
-                LOG_INFO(Render_Vulkan,
+                LOG_WARNING(Render_Vulkan,
                          "Stream buffer allocated: placement={} size={} KiB memory_type={} heap={} "
                          "heap_size={} MiB flags=0x{:x} mapped={} coherent={}",
                          StreamPlacementName(stream_placement), size_bytes / 1024, actual_type,
