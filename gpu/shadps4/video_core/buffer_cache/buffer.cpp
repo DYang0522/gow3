@@ -413,7 +413,7 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
             LOG_WARNING(Render_Vulkan,
                         "xmem: host import failed for guest range {:#x}+{:#x} ({}); "
                         "falling back to sparse residency",
-                        reinterpret_cast<uintptr_t>(host_pointer), size_bytes,
+                        reinterpret_cast<uintptr_t>(host_pointer), buffer_ci.size,
                         vk::to_string(allocate_result.result));
             device.destroyBuffer(buffer);
             buffer = VK_NULL_HANDLE;
@@ -489,7 +489,8 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
         mem_type == MemoryType::Sparse && XmemHostImportSupported(instance, cpu_addr, size_bytes);
     buffer.Create(buffer_ci, mem_type, &alloc_info, memory_type_bits,
                   shared_guest ? reinterpret_cast<void*>(cpu_addr) : nullptr, shared_guest);
-    shared_guest_memory = shared_guest && static_cast<bool>(buffer.imported_memory);
+    shared_guest_memory = shared_guest &&
+                          static_cast<VkDeviceMemory>(buffer.imported_memory) != VK_NULL_HANDLE;
     if (shared_guest_memory) {
         LOG_WARNING(Render_Vulkan,
                     "xmem: BufferCache arena uses guest pages directly: addr={:#x} size={} MiB memory_type={}",
