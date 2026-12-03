@@ -357,10 +357,6 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
         const auto requirements = device.getBufferMemoryRequirements(buffer);
 
         vk::MemoryHostPointerPropertiesEXT host_properties{};
-            .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
-            .pNext = nullptr,
-            .memoryTypeBits = 0,
-        };
         const auto host_result = device.getMemoryHostPointerPropertiesEXT(
             vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT, host_pointer,
             &host_properties);
