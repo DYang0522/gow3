@@ -22,6 +22,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 #include "video_core/texture_cache/texture_cache.h"
 
 #include <vk_mem_alloc.h>
@@ -232,6 +233,7 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
 }
 
 void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size) {
+    Vulkan::CpuScope cpu_scope{"BufferCache::DownloadMemory"};
     boost::container::small_vector<vk::BufferCopy, 1> copies;
     u64 total_size_bytes = 0;
     const VAddr arena_base = arena->cpu_addr;
@@ -355,6 +357,7 @@ void PrintBufferStats() {
 
 std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 size,
                                                         bool is_written, bool is_texel_buffer) {
+    Vulkan::CpuScope cpu_scope{"BufferCache::ObtainBuffer"};
     texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferObtain);
     ApplyImageWriteBacks();
     const bool stats = BufferStatsEnabled();
@@ -410,6 +413,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
 }
 
 std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_addr, u32 size) {
+    Vulkan::CpuScope cpu_scope{"BufferCache::ObtainBufferForImage"};
     texture_cache.ResolveReadbacks(device_addr, size, true, ReadbackSource::BufferForImage);
     ApplyImageWriteBacks();
     if (IsRegionGpuModified(device_addr, size)) {
@@ -519,6 +523,7 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 }
 
 void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_block) {
+    Vulkan::CpuScope cpu_scope{"BufferCache::EnsureResident"};
     u32 resident_blocks{};
     IntervalList bind_ranges;
     resident_ranges.ForEachGap(first_block, last_block + 1, [&](u64 start, u64 end) {
@@ -594,6 +599,7 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
 
 bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size,
                                     bool is_written, bool is_texel_buffer) {
+    Vulkan::CpuScope cpu_scope{"BufferCache::SynchronizeMemory"};
     boost::container::small_vector<vk::BufferCopy, 4> copies;
     size_t total_size_bytes{};
     const Buffer* src_buffer{};
@@ -616,6 +622,7 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
 
 const Buffer* BufferCache::UploadCopies(const Buffer* arena, std::span<vk::BufferCopy> copies,
                                         size_t total_size_bytes) {
+    Vulkan::CpuScope cpu_scope{"BufferCache::UploadCopies"};
     if (copies.empty()) {
         return nullptr;
     }
