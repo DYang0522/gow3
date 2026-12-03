@@ -99,15 +99,6 @@ bool XmemRequested() {
     return StreamMemory() == StreamPlacement::Xmem;
 }
 
-// AMD's SVM/XNACK page-fault path is only supported on GFX9+.
-// Hawaii/R9 290X is GFX7, so direct xmem host-page mappings turn GPU
-// accesses into unrecoverable VM faults. Keep the xmem setting selectable,
-// but use the already-implemented GTT sparse backing on this hardware.
-bool XmemGttFallback(const Vulkan::Instance& instance) {
-    return StreamMemory() == StreamPlacement::Xmem &&
-           instance.GetVendorID() == 0x1002 && instance.GetDeviceID() == 0x67b0;
-}
-
 bool XmemDeclareGuestAddressSpace(const Vulkan::Instance& instance) {
     static std::once_flag once;
     static bool enabled = false;
@@ -242,7 +233,7 @@ static u32 GttMemoryTypeBits(const Vulkan::Instance& instance) {
 }
 
 std::optional<u32> GetGttMemoryTypeIndex(const Vulkan::Instance& instance, u32 memory_type_bits) {
-    if (StreamMemory() != StreamPlacement::Gtt && !XmemGttFallback(instance)) {
+    if (StreamMemory() != StreamPlacement::Gtt) {
         return std::nullopt;
     }
     const u32 eligible_bits = GttMemoryTypeBits(instance) & memory_type_bits;
@@ -365,94 +356,103 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                    vk::to_string(vk::Result{result}));
         buffer = vk::Buffer{unsafe_buffer};
     } else if (shared_guest && host_pointer) {
+        const auto make_sparse = [&] {
+            if (buffer) {
+                device.destroyBuffer(buffer);
+                buffer = VK_NULL_HANDLE;
+            }
+            buffer_ci.pNext = nullptr;
+            buffer_ci.flags |=
+                vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency;
+            buffer = Vulkan::Check(device.createBuffer(buffer_ci));
+        };
+
         VkExternalMemoryBufferCreateInfo external_buffer_info{
             .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
             .pNext = nullptr,
             .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
         };
         buffer_ci.pNext = &external_buffer_info;
-
         buffer = Vulkan::Check(device.createBuffer(buffer_ci));
         const auto requirements = device.getBufferMemoryRequirements(buffer);
 
-        vk::MemoryHostPointerPropertiesEXT host_properties{};
-        const auto host_result = device.getMemoryHostPointerPropertiesEXT(
-            vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT, host_pointer,
-            &host_properties);
-        ASSERT_MSG(host_result == vk::Result::eSuccess && host_properties.memoryTypeBits != 0,
-                   "xmem: host pointer properties failed with {}", vk::to_string(host_result));
-
-        const u32 allowed_bits = requirements.memoryTypeBits & host_properties.memoryTypeBits;
-        u32 memory_type = UINT32_MAX;
-        // The host-pointer query already restricts this mask to importable host memory types.
-        for (u32 i = 0; i < VK_MAX_MEMORY_TYPES; ++i) {
-            if ((allowed_bits & (1u << i)) == 0) {
-                continue;
-            }
-            memory_type = i;
-            break;
-        }
-        ASSERT_MSG(memory_type != UINT32_MAX, "xmem: no compatible memory type for host pointer");
-
-        const vk::ImportMemoryHostPointerInfoEXT import_info{
-            .handleType = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,
-            .pHostPointer = const_cast<void*>(host_pointer),
-        };
-        // BufferCache arenas are created with SHADER_DEVICE_ADDRESS usage.
-        // Unlike VMA's regular allocation path, this explicit host-pointer
-        // import must also request DEVICE_ADDRESS allocation support.
-        const VkMemoryAllocateFlagsInfo address_flags{
-            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
-            .pNext = &import_info,
-            .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
-            .deviceMask = 0,
-        };
-        const vk::MemoryAllocateInfo allocate_info{
-            .pNext = with_bda ? static_cast<const void*>(&address_flags)
-                              : static_cast<const void*>(&import_info),
-            .allocationSize = requirements.size,
-            .memoryTypeIndex = memory_type,
-        };
-        const auto allocate_result = device.allocateMemory(allocate_info);
-        if (allocate_result.result != vk::Result::eSuccess) {
-            // A successful host-pointer-properties query does not guarantee that the
-            // winsys can import this particular mapping as an AMDGPU userptr. Keep
-            // xmem optional: rebuild this resource as an ordinary sparse buffer so
-            // BufferCache can use its existing VRAM-backed residency path.
+        // The imported host allocation is exactly [host_pointer, host_pointer + buffer_ci.size).
+        // Vulkan requires allocationSize to fit inside that allocation; never round it past the
+        // guest mapping just to satisfy the buffer's memory requirements.
+        if (requirements.size > buffer_ci.size || (buffer_ci.size & (16_KB - 1)) != 0) {
             LOG_WARNING(Render_Vulkan,
-                        "xmem: host import failed for guest range {:#x}+{:#x} ({}); "
+                        "xmem: host range {:#x}+{:#x} cannot cover Vulkan requirements size {}; "
                         "falling back to sparse residency",
-                        reinterpret_cast<uintptr_t>(host_pointer), buffer_ci.size,
-                        vk::to_string(allocate_result.result));
-            device.destroyBuffer(buffer);
-            buffer = VK_NULL_HANDLE;
-            buffer_ci.pNext = nullptr;
-            buffer_ci.flags |=
-                vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency;
-            buffer = Vulkan::Check(device.createBuffer(buffer_ci));
+                        reinterpret_cast<uintptr_t>(host_pointer), buffer_ci.size, requirements.size);
+            make_sparse();
         } else {
-            imported_memory = allocate_result.value;
-            const auto bind_result = device.bindBufferMemory(buffer, imported_memory, 0);
-            if (bind_result != vk::Result::eSuccess) {
+            vk::MemoryHostPointerPropertiesEXT host_properties{};
+            const auto host_result = device.getMemoryHostPointerPropertiesEXT(
+                vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT, host_pointer,
+                &host_properties);
+            const u32 allowed_bits = host_result == vk::Result::eSuccess
+                                         ? requirements.memoryTypeBits & host_properties.memoryTypeBits
+                                         : 0;
+            u32 memory_type = UINT32_MAX;
+            for (u32 i = 0; i < VK_MAX_MEMORY_TYPES; ++i) {
+                if ((allowed_bits & (1u << i)) != 0) {
+                    memory_type = i;
+                    break;
+                }
+            }
+
+            if (memory_type == UINT32_MAX) {
                 LOG_WARNING(Render_Vulkan,
-                            "xmem: host import bind failed for guest range {:#x}+{:#x} ({}); "
-                            "falling back to sparse residency",
+                            "xmem: host pointer properties are no longer importable for {:#x}+{:#x} "
+                            "({}); falling back to sparse residency",
                             reinterpret_cast<uintptr_t>(host_pointer), buffer_ci.size,
-                            vk::to_string(bind_result));
-                device.freeMemory(imported_memory);
-                imported_memory = VK_NULL_HANDLE;
-                device.destroyBuffer(buffer);
-                buffer = VK_NULL_HANDLE;
-                buffer_ci.pNext = nullptr;
-                buffer_ci.flags |=
-                    vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency;
-                buffer = Vulkan::Check(device.createBuffer(buffer_ci));
-            } else if (out_alloc_info) {
-                out_alloc_info->memoryType = memory_type;
-                out_alloc_info->deviceMemory = static_cast<VkDeviceMemory>(imported_memory);
-                out_alloc_info->offset = 0;
-                out_alloc_info->size = requirements.size;
-                out_alloc_info->pMappedData = const_cast<void*>(host_pointer);
+                            vk::to_string(host_result));
+                make_sparse();
+            } else {
+                const vk::ImportMemoryHostPointerInfoEXT import_info{
+                    .handleType = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,
+                    .pHostPointer = const_cast<void*>(host_pointer),
+                };
+                const VkMemoryAllocateFlagsInfo address_flags{
+                    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+                    .pNext = &import_info,
+                    .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
+                    .deviceMask = 0,
+                };
+                const vk::MemoryAllocateInfo allocate_info{
+                    .pNext = with_bda ? static_cast<const void*>(&address_flags)
+                                      : static_cast<const void*>(&import_info),
+                    .allocationSize = buffer_ci.size,
+                    .memoryTypeIndex = memory_type,
+                };
+                const auto allocate_result = device.allocateMemory(allocate_info);
+                if (allocate_result.result != vk::Result::eSuccess) {
+                    LOG_WARNING(Render_Vulkan,
+                                "xmem: host import failed for guest range {:#x}+{:#x} ({}); "
+                                "falling back to sparse residency",
+                                reinterpret_cast<uintptr_t>(host_pointer), buffer_ci.size,
+                                vk::to_string(allocate_result.result));
+                    make_sparse();
+                } else {
+                    imported_memory = allocate_result.value;
+                    const auto bind_result = device.bindBufferMemory(buffer, imported_memory, 0);
+                    if (bind_result != vk::Result::eSuccess) {
+                        LOG_WARNING(Render_Vulkan,
+                                    "xmem: host import bind failed for guest range {:#x}+{:#x} ({}); "
+                                    "falling back to sparse residency",
+                                    reinterpret_cast<uintptr_t>(host_pointer), buffer_ci.size,
+                                    vk::to_string(bind_result));
+                        device.freeMemory(imported_memory);
+                        imported_memory = VK_NULL_HANDLE;
+                        make_sparse();
+                    } else if (out_alloc_info) {
+                        out_alloc_info->memoryType = memory_type;
+                        out_alloc_info->deviceMemory = static_cast<VkDeviceMemory>(imported_memory);
+                        out_alloc_info->offset = 0;
+                        out_alloc_info->size = buffer_ci.size;
+                        out_alloc_info->pMappedData = const_cast<void*>(host_pointer);
+                    }
+                }
             }
         }
     } else {
@@ -472,7 +472,7 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
 }
 
 Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes_,
-               MemoryType mem_type_, std::string_view debug_name)
+               MemoryType mem_type_, std::string_view debug_name, bool allow_shared_guest)
     : cpu_addr{cpu_addr_}, size_bytes{size_bytes_}, mem_type{mem_type_},
       buffer{instance.GetDevice(), instance.GetAllocator()} {
 
@@ -484,28 +484,20 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
     // Probe as soon as the first Buffer is created, not only when a StreamBuffer happens to be
     // allocated. This makes the selected mode and available heaps visible in every game log.
     const StreamPlacement stream_placement = StreamMemory();
-    const bool xmem_gtt_fallback = XmemGttFallback(instance);
     const u32 gtt_memory_type_bits =
-        (stream_placement == StreamPlacement::Gtt || xmem_gtt_fallback) ? GttMemoryTypeBits(instance) : 0;
+        stream_placement == StreamPlacement::Gtt ? GttMemoryTypeBits(instance) : 0;
     u32 memory_type_bits{};
-    if (mem_type == MemoryType::Stream &&
-        (stream_placement == StreamPlacement::Gtt || xmem_gtt_fallback)) {
+    if (mem_type == MemoryType::Stream && stream_placement == StreamPlacement::Gtt) {
         memory_type_bits = gtt_memory_type_bits;
         ASSERT_MSG(memory_type_bits != 0,
                    "SPARTAN_STREAM_MEMORY=gtt found no HOST_VISIBLE|HOST_COHERENT Vulkan "
                    "memory type backed by a heap of at least 4 GiB; see GTT probe lines");
     }
     VmaAllocationInfo alloc_info{};
-    const bool shared_guest =
-        mem_type == MemoryType::Sparse && !xmem_gtt_fallback &&
-        XmemHostImportSupported(instance, cpu_addr, size_bytes);
+    const bool shared_guest = allow_shared_guest && mem_type == MemoryType::Sparse &&
+                              XmemHostImportSupported(instance, cpu_addr, size_bytes);
     buffer.Create(buffer_ci, mem_type, &alloc_info, memory_type_bits,
                   shared_guest ? reinterpret_cast<void*>(cpu_addr) : nullptr, shared_guest);
-    if (xmem_gtt_fallback && mem_type == MemoryType::Sparse) {
-        LOG_WARNING(Render_Vulkan,
-                    "xmem: direct host-page mapping is disabled on AMD Hawaii/GFX7; "
-                    "using GTT-backed sparse residency instead");
-    }
     shared_guest_memory = shared_guest &&
                           static_cast<VkDeviceMemory>(buffer.imported_memory) != VK_NULL_HANDLE;
     if (shared_guest_memory) {
