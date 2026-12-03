@@ -1336,7 +1336,7 @@ def game_environment(s):
                 icd['library_path'] = str(driver_path)
                 runtime_icd = DATA_DIR / 'radv-xmem-icd.json'
                 DATA_DIR.mkdir(parents=True, exist_ok=True)
-                runtime_icd.write_text(json.dumps(manifest, indent=2) + '\\n', encoding='utf-8')
+                runtime_icd.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
                 env['VK_DRIVER_FILES'] = str(runtime_icd)
                 env.pop('VK_ICD_FILENAMES', None)
                 # The prefix contains RADV and its private libdrm dependencies,
