@@ -86,6 +86,9 @@ public:
     /// Invalidates any buffer in the logical page range.
     void InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks = false);
 
+    /// Releases imported guest-page buffers before the host mapping is removed or replaced.
+    void UnmapGuestMemory(VAddr device_addr, u64 size);
+
     /// spartanport: a guest write fault at `device_addr` was handled; unprotect its neighbourhood.
     void ExtendWriteFault(VAddr device_addr);
 
