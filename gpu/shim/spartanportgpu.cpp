@@ -36,17 +36,21 @@ extern "C" {
 // runtime_memory.c
 int runtime_memory_is_mapped(uintptr_t address, uint64_t size);
 int runtime_memory_write_backing(uintptr_t address, const void* data, uint64_t size);
+uint64_t runtime_memory_direct_size(void);
+int runtime_memory_region_kind(uintptr_t address);
 uint64_t runtime_memory_clamp(uintptr_t address, uint64_t size);
 int runtime_memory_region(uintptr_t address, uintptr_t* start, uintptr_t* end, int* mapped);
 void runtime_memory_gpu_protect(uintptr_t address, uint64_t size, int read, int write);
 typedef void (*RuntimeGpuRange)(uintptr_t address, uint64_t size);
+typedef void (*RuntimeGpuMap)(uintptr_t address, uint64_t size, uint64_t phys, int kind);
+typedef int (*RuntimeGpuBackingWrite)(uint64_t phys, const void* data, uint64_t size);
 // runtime_kernel.c: one clock for guest and GPU timestamps
 uint64_t runtime_process_time_us(void);
 uint64_t runtime_process_time_counter(void);
 uint64_t runtime_tsc_frequency(void);
 uint64_t runtime_read_tsc(void);
 int32_t* runtime_errno(void);
-void runtime_memory_set_gpu_hooks(RuntimeGpuRange map, RuntimeGpuRange unmap, RuntimeGpuRange invalidate);
+void runtime_memory_set_gpu_hooks(RuntimeGpuMap map, RuntimeGpuRange unmap, RuntimeGpuRange invalidate, RuntimeGpuBackingWrite backing_write);
 // runtime.c: exit counters (and the ISA site report), as on the guest's own exit
 void runtime_report(void);
 }
@@ -92,14 +96,26 @@ void MemoryManager::SetRasterizer(Vulkan::Rasterizer* rasterizer_) {
     rasterizer = rasterizer_;
     // Existing guest mappings are replayed by the runtime when hooks are installed.
     runtime_memory_set_gpu_hooks(
+        [](uintptr_t address, uint64_t size, uint64_t phys, int kind) {
+            auto* r = Memory::Instance()->GetRasterizer();
+            if (kind == 2 && r->MapDirectMemory(address, size, phys)) {
+                r->MapMemory(address, size);
+                r->RegisterMemory(address, size);
+            } else {
+                r->RegisterMemory(address, size);
+                r->MapMemory(address, size);
+            }
+        },
         [](uintptr_t address, uint64_t size) {
             auto* r = Memory::Instance()->GetRasterizer();
-            r->RegisterMemory(address, size);
-            r->MapMemory(address, size);
+            if (runtime_memory_region_kind(address) == 2) r->UnmapDirectMemory(address, size);
+            else r->UnmapMemory(address, size);
         },
-        [](uintptr_t address, uint64_t size) { Memory::Instance()->GetRasterizer()->UnmapMemory(address, size); },
         [](uintptr_t address, uint64_t size) {
             Memory::Instance()->GetRasterizer()->InvalidateMemory(address, size);
+        },
+        [](uint64_t phys, const void* data, uint64_t size) -> int {
+            return Memory::Instance()->GetRasterizer()->WriteDirectMemoryBacking(phys, data, size) ? 1 : 0;
         });
 }
 void MemoryManager::InvalidateMemory(VAddr address, u64 size) {

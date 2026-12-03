@@ -85,9 +85,13 @@ static unsigned char *backing_base; /* second view of the pool: host writes bypa
 static uint64_t flex_bitmap[FLEX_SPAN/PAGE/64];
 /* GPU hooks (spartanportgpu): notified outside the lock, in order, after each operation. */
 typedef void (*GpuRange)(uintptr_t address, uint64_t size);
-static GpuRange hook_map, hook_unmap, hook_invalidate;
+typedef void (*GpuMap)(uintptr_t address, uint64_t size, uint64_t phys, int kind);
+typedef int (*GpuBackingWrite)(uint64_t phys, const void *data, uint64_t size);
+static GpuMap hook_map;
+static GpuRange hook_unmap, hook_invalidate;
+static GpuBackingWrite hook_backing_write;
 enum { HOOK_MAP, HOOK_UNMAP, HOOK_INVALIDATE };
-typedef struct { int kind; uintptr_t address; uint64_t size; } PendingHook;
+typedef struct { int kind; uintptr_t address; uint64_t size, phys; int memory_kind; } PendingHook;
 static PendingHook pending[64]; static size_t pending_count;
 static size_t allocations, maps, flexible_maps, protects, queries;
 static uint64_t live_bytes, flexible_bytes;
@@ -296,11 +300,10 @@ static void host_discard(uint64_t phys, uint64_t size) {
     fallocate(pool_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)phys,(off_t)size);
 }
 #endif
-static void queue_hook(int kind, uintptr_t address, uint64_t size) {
-    GpuRange hook = kind==HOOK_MAP ? hook_map : kind==HOOK_UNMAP ? hook_unmap : hook_invalidate;
-    if (!hook) return;
+static void queue_hook(int kind, uintptr_t address, uint64_t size, uint64_t phys, int memory_kind) {
+    if (kind==HOOK_MAP ? !hook_map : kind==HOOK_UNMAP ? !hook_unmap : !hook_invalidate) return;
     if (pending_count==sizeof(pending)/sizeof(*pending)) { fputs("STOP: GPU hook queue overflow\n",stderr); exit(21); }
-    pending[pending_count++]=(PendingHook){kind,address,size};
+    pending[pending_count++]=(PendingHook){kind,address,size,phys,memory_kind};
 }
 /* Runs queued GPU notifications; callers invoke it after dropping the lock.
  * fp32-gcn1: one flusher at a time, so two threads cannot run an UNMAP and the MAP queued after it
@@ -323,9 +326,11 @@ static void flush_hooks(void) {
         if (!pending_count) { write_unlock(); break; }
         PendingHook h=pending[0];
         memmove(pending,pending+1,--pending_count*sizeof(*pending));
-        GpuRange hook = h.kind==HOOK_MAP ? hook_map : h.kind==HOOK_UNMAP ? hook_unmap : hook_invalidate;
+        GpuMap map_hook = h.kind==HOOK_MAP ? hook_map : NULL;
+        GpuRange range_hook = h.kind==HOOK_UNMAP ? hook_unmap : h.kind==HOOK_INVALIDATE ? hook_invalidate : NULL;
         write_unlock();
-        if (hook) hook(h.address,h.size);
+        if (map_hook) map_hook(h.address,h.size,h.phys,h.memory_kind);
+        else if (range_hook) range_hook(h.address,h.size);
     }
     pthread_mutex_unlock(&hook_order);
 }
@@ -444,7 +449,7 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
     drop_range(address,address+size);
     if (vma_insert(vma_index(address),(Vma){address,address+size,kind,prot,type,phys})) return NO_MEMORY;
     if (kind==KIND_FLEXIBLE) flexible_bytes+=size;
-    if (kind!=KIND_RESERVED) queue_hook(HOOK_MAP,address,size);
+    if (kind!=KIND_RESERVED) queue_hook(HOOK_MAP,address,size,phys,kind);
     *inout=mapped;
     return 0;
 }
@@ -522,7 +527,7 @@ static int32_t unmap_locked(uintptr_t start, uint64_t size) {
     for (size_t i=vma_index(start); i<vma_count && vmas[i].start<end; ++i)
         if (vmas[i].kind!=KIND_RESERVED) {
             uintptr_t a=vmas[i].start>start ? vmas[i].start : start, b=vmas[i].end<end ? vmas[i].end : end;
-            queue_hook(HOOK_UNMAP,a,b-a);
+            queue_hook(HOOK_UNMAP,a,b-a,0,0);
         }
     for (size_t i=vma_index(start); i<vma_count && vmas[i].start<end; ++i) {
         uintptr_t a=vmas[i].start>start ? vmas[i].start : start, b=vmas[i].end<end ? vmas[i].end : end;
@@ -663,7 +668,7 @@ static int32_t protect_locked(uintptr_t start, uint64_t size, int prot, int type
     int error; size_t i=carve(start,end,&error);
     if (error) return NO_MEMORY;
     for (; i<vma_count && vmas[i].start<end; ++i) { vmas[i].prot=prot; if (type>=0) vmas[i].type=type; }
-    queue_hook(HOOK_INVALIDATE,start,end-start);
+    queue_hook(HOOK_INVALIDATE,start,end-start,0,0);
     ++protects;
     return 0;
 }
@@ -756,6 +761,12 @@ static const RuntimeExport exports[]={
     {"sceKernelVirtualQuery",virtual_query}, {"sceKernelGetDirectMemoryType",direct_memory_type},
     {"sceKernelBatchMap",batch_map}, {"sceKernelBatchMap2",batch_map2},
 };
+uint64_t runtime_memory_direct_size(void) { return POOL_SIZE; }
+int runtime_memory_region_kind(uintptr_t address) {
+    read_lock(); size_t i=vma_index(address);
+    int kind=(i<vma_count && vmas[i].start<=address && vmas[i].kind!=KIND_RESERVED) ? vmas[i].kind : 0;
+    read_unlock(); return kind;
+}
 uintptr_t runtime_memory_resolve(const char *name) {
     /* Direct-memory NIDs are exercised by test_runtime.c before names are loaded. */
     if (!strcmp(name, "pO96TwzOm5E#libkernel")) return (uintptr_t)direct_size;
@@ -873,13 +884,13 @@ static void *toggle_watcher(void *path) {
     }
     return NULL;
 }
-void runtime_memory_set_gpu_hooks(GpuRange map, GpuRange unmap, GpuRange invalidate) {
+void runtime_memory_set_gpu_hooks(GpuMap map, GpuRange unmap, GpuRange invalidate, GpuBackingWrite backing_write) {
     const char *toggles=getenv("SPARTAN_TOGGLE_FILE");
     static pthread_t watcher;
     if (toggles && !watcher) pthread_create(&watcher,NULL,toggle_watcher,(void *)toggles);
     write_lock();
-    hook_map=map; hook_unmap=unmap; hook_invalidate=invalidate;
-    for (size_t i=0;i<vma_count;++i) if (vmas[i].kind!=KIND_RESERVED) queue_hook(HOOK_MAP,vmas[i].start,vmas[i].end-vmas[i].start);
+    hook_map=map; hook_unmap=unmap; hook_invalidate=invalidate; hook_backing_write=backing_write;
+    for (size_t i=0;i<vma_count;++i) if (vmas[i].kind!=KIND_RESERVED) queue_hook(HOOK_MAP,vmas[i].start,vmas[i].end-vmas[i].start,vmas[i].phys,vmas[i].kind);
     write_unlock();
     flush_hooks();
 }
@@ -891,7 +902,11 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
         size_t i=vma_index(at);
         if (i==vma_count || vmas[i].start>at || vmas[i].kind==KIND_RESERVED) { ok=0; break; }
         uint64_t n=(vmas[i].end<end ? vmas[i].end : end)-at;
-        memcpy(backing_base+vmas[i].phys+(at-vmas[i].start),(const unsigned char *)data+(at-address),n);
+        const uint64_t phys=vmas[i].phys+(at-vmas[i].start);
+        const void *source=(const unsigned char *)data+(at-address);
+        if (vmas[i].kind==KIND_DIRECT && hook_backing_write) {
+            if (!hook_backing_write(phys,source,n)) { ok=0; break; }
+        } else memcpy(backing_base+phys,source,n);
         at+=n;
     }
     read_unlock();

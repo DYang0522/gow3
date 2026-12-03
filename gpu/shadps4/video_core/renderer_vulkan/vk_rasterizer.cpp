@@ -31,6 +31,16 @@
 
 namespace Vulkan {
 
+extern "C" uint64_t runtime_memory_direct_size(void);
+
+struct VkMemoryAliasInfoRADV {
+    VkStructureType sType;
+    const void* pNext;
+    void* pAddress;
+    VkDeviceSize size;
+    uint32_t protection;
+};
+
 static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     // TODO(roamic): Add support for multiple viewports and geometry shaders when ViewportIndex
     // is encountered and implemented in the recompiler.
@@ -78,7 +88,17 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     });
 }
 
-Rasterizer::~Rasterizer() = default;
+Rasterizer::~Rasterizer() {
+    if (xmem_pool_window && xmem_anchor) {
+        const VkMemoryAliasInfoRADV alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                          xmem_pool_window, 0, 0x08000000u};
+        const VkMemoryUnmapInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, &alias, 0,
+                                        static_cast<VkDeviceMemory>(xmem_anchor)};
+        auto unmap2 = reinterpret_cast<PFN_vkUnmapMemory2KHR>(instance.GetDevice().getProcAddr("vkUnmapMemory2KHR"));
+        if (unmap2) unmap2(static_cast<VkDevice>(instance.GetDevice()), &info);
+    }
+    if (xmem_anchor) instance.GetDevice().freeMemory(xmem_anchor);
+}
 
 inline const AmdGpu::Regs& Rasterizer::Regs() const {
     return stage_regs ? *stage_regs : liverpool->regs;
@@ -3280,6 +3300,72 @@ bool Rasterizer::IsMapped(VAddr addr, u64 size) {
 
     Common::RecursiveSharedLock lock{mapped_ranges_mutex};
     return boost::icl::contains(mapped_ranges, range);
+}
+
+bool Rasterizer::MapDirectMemory(VAddr addr, u64 size, u64 phys) {
+    const char* placement = std::getenv("SPARTAN_STREAM_MEMORY");
+    if (!placement || std::strcmp(placement, "xmem") != 0) return false;
+    if (!xmem_pool_window) {
+        if (xmem_pool_attempted) return false;
+        xmem_pool_attempted = true;
+        if (!instance.IsMapMemory2Supported() || !instance.IsExternalMemoryHostSupported()) return false;
+        const auto& props = instance.GetMemoryProperties();
+        u32 memory_type = UINT32_MAX;
+        for (u32 i = 0; i < props.memoryTypeCount; ++i) {
+            const auto flags = props.memoryTypes[i].propertyFlags;
+            if ((flags & (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) ==
+                (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)) {
+                memory_type = i;
+                break;
+            }
+        }
+        if (memory_type == UINT32_MAX) return false;
+        xmem_pool_size = runtime_memory_direct_size();
+        const auto alloc = instance.GetDevice().allocateMemory(vk::MemoryAllocateInfo{
+            .allocationSize = 128 * 1024,
+            .memoryTypeIndex = memory_type,
+        });
+        if (alloc.result != vk::Result::eSuccess) return false;
+        xmem_anchor = alloc.value;
+        const VkMemoryAliasInfoRADV pool_alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                               nullptr, xmem_pool_size, 0x08000000u};
+        const VkMemoryMapInfoKHR pool_info{VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, &pool_alias, 0,
+                                           static_cast<VkDeviceMemory>(xmem_anchor), 64 * 1024, xmem_pool_size};
+        auto map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2KHR"));
+        if (!map2) map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2"));
+        if (!map2 || map2(static_cast<VkDevice>(instance.GetDevice()), &pool_info, &xmem_pool_window) != VK_SUCCESS) {
+            instance.GetDevice().freeMemory(xmem_anchor);
+            xmem_anchor = {};
+            xmem_pool_window = nullptr;
+            return false;
+        }
+    }
+    const VkMemoryAliasInfoRADV alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                      reinterpret_cast<void*>(addr),
+                                      reinterpret_cast<uintptr_t>(xmem_pool_window), 3u};
+    const VkMemoryMapInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, &alias, 0,
+                                  static_cast<VkDeviceMemory>(xmem_anchor), phys, size};
+    auto map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2KHR"));
+    if (!map2) map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2"));
+    void* mapped = nullptr;
+    return map2 && map2(static_cast<VkDevice>(instance.GetDevice()), &info, &mapped) == VK_SUCCESS;
+}
+
+bool Rasterizer::WriteDirectMemoryBacking(u64 phys, const void* data, u64 size) {
+    if (!xmem_pool_window || phys > xmem_pool_size || size > xmem_pool_size - phys) return false;
+    std::memcpy(static_cast<u8*>(xmem_pool_window) + phys, data, size);
+    return true;
+}
+
+void Rasterizer::UnmapDirectMemory(VAddr addr, u64 size) {
+    UnmapMemory(addr, size);
+    if (!xmem_pool_window || !xmem_anchor) return;
+    const VkMemoryAliasInfoRADV alias{static_cast<VkStructureType>(1000999001u), nullptr,
+                                      reinterpret_cast<void*>(addr), size, 3u};
+    const VkMemoryUnmapInfoKHR info{VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, &alias, 0,
+                                    static_cast<VkDeviceMemory>(xmem_anchor)};
+    auto unmap2 = reinterpret_cast<PFN_vkUnmapMemory2KHR>(instance.GetDevice().getProcAddr("vkUnmapMemory2KHR"));
+    if (unmap2) unmap2(static_cast<VkDevice>(instance.GetDevice()), &info);
 }
 
 void Rasterizer::MapMemory(VAddr addr, u64 size) {

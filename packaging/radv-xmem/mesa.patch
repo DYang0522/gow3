@@ -1556,8 +1556,10 @@ index ea78270..d126e14 100644
 +   simple_mtx_lock(&um->lock);
 +
 +   if (!radv_amdgpu_um_first_overlap(um, start, end)) {
++      const bool declared_guest_range = start >= um->space_start && end <= um->space_end;
 +      simple_mtx_unlock(&um->lock);
-+      return VK_INCOMPLETE;
++      /* Do not silently downgrade a declared guest range to USERPTR. */
++      return declared_guest_range ? VK_ERROR_MEMORY_MAP_FAILED : VK_INCOMPLETE;
 +   }
 +
 +   result = radv_amdgpu_um_zero_bo(ws, um);
