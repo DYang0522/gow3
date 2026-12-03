@@ -497,6 +497,10 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 
     LOG_WARNING(Render, "Migrating arena");
 
+    // A merged arena has a new Vulkan buffer device address. Rebuild xmem BDA
+    // page-table entries lazily as guest ranges are requested from the new arena.
+    xmem_resident_ranges.Clear();
+
     const u64 first_addr = first_arena ? first_arena->cpu_addr : (first_page << arena_page_bits);
     const u64 first_size = first_arena ? first_arena->size_bytes : arena_page_size;
     const u64 last_size = last_arena ? last_arena->size_bytes : arena_page_size;
@@ -531,6 +535,40 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_block) {
     Vulkan::CpuScope cpu_scope{"BufferCache::EnsureResident"};
     if (arena->IsSharedGuestMemory()) {
+        // xmem uses one regular Vulkan buffer backed by the guest host pages,
+        // rather than sparse binds. The BDA page table is still required by
+        // shaders to translate guest block indices into this buffer's GPU VA.
+        boost::container::small_vector<Interval, 8> gaps;
+        u64 total_blocks{};
+        xmem_resident_ranges.ForEachGap(first_block, last_block + 1, [&](u64 start, u64 end) {
+            gaps.push_back({start, end});
+            total_blocks += end - start;
+        });
+        if (gaps.empty()) {
+            return;
+        }
+
+        const u64 total_bytes = total_blocks * sizeof(vk::DeviceAddress);
+        const auto staging = staging_pool.Request(total_bytes, MemoryType::HostUncached);
+        auto* bda_addrs = reinterpret_cast<vk::DeviceAddress*>(staging.mapped);
+        boost::container::small_vector<vk::BufferCopy, 8> copies;
+        u64 staging_offset = staging.offset;
+        for (const auto& range : gaps) {
+            for (u64 block = range.start; block < range.end; ++block) {
+                const u64 resource_offset = (block << block_shift) - arena->cpu_addr;
+                *(bda_addrs++) = arena->BufferDeviceAddress() + resource_offset;
+            }
+            const u64 copy_size = (range.end - range.start) * sizeof(vk::DeviceAddress);
+            copies.emplace_back(vk::BufferCopy{
+                .srcOffset = staging_offset,
+                .dstOffset = range.start * sizeof(vk::DeviceAddress),
+                .size = copy_size,
+            });
+            staging_offset += copy_size;
+            xmem_resident_ranges.Add(range);
+        }
+        staging.Flush();
+        runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
         return;
     }
     u32 resident_blocks{};
