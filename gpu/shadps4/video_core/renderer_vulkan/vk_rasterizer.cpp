@@ -2259,7 +2259,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     // overlapping image view, not only views with the same base address.
                     // Staged buffers retain the base-only rule because their writes have not
                     // necessarily reached guest memory yet.
-                    texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size,
+                    texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size, false,
                                                            buffer->IsSharedGuestMemory());
                 }
                 needs_barrier |=
