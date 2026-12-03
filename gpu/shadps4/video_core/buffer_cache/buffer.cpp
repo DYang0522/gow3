@@ -148,20 +148,30 @@ bool XmemDeclareGuestAddressSpace(const Vulkan::Instance& instance) {
             .size = XmemGuestEnd - XmemGuestBase,
             .protection = VK_MEMORY_ALIAS_SPACE_BIT_RADV,
         };
-        const vk::MemoryMapInfoKHR map_info{
+        auto map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(device.getProcAddr("vkMapMemory2KHR"));
+        if (!map2) {
+            map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(device.getProcAddr("vkMapMemory2"));
+        }
+        if (!map2) {
+            device.freeMemory(anchor);
+            LOG_WARNING(Render_Vulkan, "xmem: vkMapMemory2 entry point is unavailable");
+            return;
+        }
+        const VkMemoryMapInfoKHR map_info{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
             .pNext = &alias,
-            .flags = {},
-            .memory = anchor,
+            .flags = 0,
+            .memory = static_cast<VkDeviceMemory>(anchor),
             .offset = 0,
             .size = 64 * 1024,
         };
         void* mapped = nullptr;
-        const auto result = device.mapMemory2KHR(map_info, &mapped);
-        if (result != vk::Result::eSuccess) {
+        const VkResult result = map2(static_cast<VkDevice>(device), &map_info, &mapped);
+        if (result != VK_SUCCESS) {
             device.freeMemory(anchor);
             LOG_WARNING(Render_Vulkan,
                         "xmem: RADV guest address-space declaration failed with {}",
-                        vk::to_string(result));
+                        vk::to_string(vk::Result{result}));
             return;
         }
 
