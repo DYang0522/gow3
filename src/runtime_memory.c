@@ -300,6 +300,9 @@ static void host_discard(uint64_t phys, uint64_t size) {
     fallocate(pool_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)phys,(off_t)size);
 }
 #endif
+static size_t vma_index(uintptr_t a);
+static void drop_range(uintptr_t start, uintptr_t end);
+
 /* Roll back a host VMA when the asynchronous GPU mapping hook rejects it.
  * No GPU UNMAP hook is queued: the GPU mapping never became live. */
 void runtime_memory_gpu_map_failed(uintptr_t address, uint64_t size) {
