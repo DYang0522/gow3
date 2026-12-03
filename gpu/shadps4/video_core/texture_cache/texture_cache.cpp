@@ -115,6 +115,7 @@ void TextureCache::RetireReadbacks() {
 
 bool TextureCache::ResolveReadbacks(VAddr address, u64 size, bool assume_locks,
                                     ReadbackSource source) {
+    Vulkan::CpuScope cpu_scope{"TextureCache::ResolveReadbacks"};
     if (!deferred_readbacks || !has_pending_readbacks.load(std::memory_order_acquire)) return false;
     // spartanport: image uploads read, and frees drop, exactly the image's bytes. A copy of a
     // neighboring image that only shares a page is published later over other bytes. Only with
@@ -243,6 +244,7 @@ void TextureCache::ReportImageCreates() {
 // spartanport: every copy is recorded first and the GPU is waited for once. A wait per image (as
 // before) left the GPU mostly idle in the game's gameplay, at about 2 FPS.
 void TextureCache::ProcessDownloadImages() {
+    Vulkan::CpuScope cpu_scope{"TextureCache::ProcessDownloadImages"};
     if (Vulkan::WaitDiagnostics::Enabled()) {
         ReportImageCreates();
     }
@@ -1090,6 +1092,7 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
 }
 
 ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
+    Vulkan::CpuScope cpu_scope{"TextureCache::FindImage"};
     const auto& info = desc.info;
     ASSERT(info.guest_address != 0);
 
@@ -1398,6 +1401,7 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
 }
 
 void TextureCache::RefreshImage(Image& image) {
+    Vulkan::CpuScope cpu_scope{"TextureCache::RefreshImage"};
     if (False(image.flags & ImageFlagBits::Dirty) || image.info.guest_samples > 1) {
         return;
     }
@@ -1511,6 +1515,7 @@ vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
 }
 
 void TextureCache::RegisterImage(ImageId image_id) {
+    Vulkan::CpuScope cpu_scope{"TextureCache::RegisterImage"};
     SpartanStats::images_registered.fetch_add(1, std::memory_order_relaxed);
     Image& image = slot_images[image_id];
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered),
