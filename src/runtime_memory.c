@@ -1013,6 +1013,40 @@ int runtime_memory_is_mapped(uintptr_t address, uint64_t size) {
     read_unlock();
     return result;
 }
+/* Canonical backing identity for direct-memory aliases. A range is returned only when every
+ * VMA is direct memory and the physical offsets are contiguous across the whole range. */
+int runtime_memory_direct_offset(uintptr_t address, uint64_t size, uint64_t *offset) {
+    if (!size || !offset || size > UINTPTR_MAX - address) return 0;
+    const uintptr_t end = address + (uintptr_t)size;
+    uintptr_t at = address;
+    uint64_t first = 0, expected = 0;
+    int found = 0, valid = 1;
+    read_lock();
+    while (at < end) {
+        size_t i = vma_index(at);
+        if (i == vma_count || vmas[i].start > at || vmas[i].kind != KIND_DIRECT) {
+            valid = 0;
+            break;
+        }
+        const uint64_t physical = vmas[i].phys + (at - vmas[i].start);
+        if (!found) {
+            first = expected = physical;
+            found = 1;
+        }
+        if (physical != expected) {
+            valid = 0;
+            break;
+        }
+        const uintptr_t next = vmas[i].end < end ? vmas[i].end : end;
+        expected += next - at;
+        at = next;
+    }
+    read_unlock();
+    if (!valid || !found) return 0;
+    *offset = first;
+    return 1;
+}
+
 void runtime_memory_report(void) {
     printf("Runtime: direct memory allocations=%zu, maps=%zu, live=%" PRIu64 ", budget=%" PRIu64 "\n",
            allocations, maps, live_bytes, POOL_SIZE);
