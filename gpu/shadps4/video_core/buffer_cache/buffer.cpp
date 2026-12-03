@@ -423,8 +423,9 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
             .allocationSize = requirements.size,
             .memoryTypeIndex = memory_type,
         };
-        result = vkAllocateMemory(static_cast<VkDevice>(device), &allocate_info, nullptr,
-                                  reinterpret_cast<VkDeviceMemory*>(&imported_memory));
+        VkDeviceMemory imported{};
+        result = vkAllocateMemory(static_cast<VkDevice>(device), &allocate_info, nullptr, &imported);
+        imported_memory = vk::DeviceMemory{imported};
         ASSERT_MSG(result == VK_SUCCESS, "xmem: host memory import allocation failed with {}",
                    vk::to_string(vk::Result{result}));
         result = vkBindBufferMemory(static_cast<VkDevice>(device), unsafe_buffer,
@@ -434,7 +435,7 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
 
         if (out_alloc_info) {
             out_alloc_info->memoryType = memory_type;
-            out_alloc_info->deviceMemory = imported_memory;
+            out_alloc_info->deviceMemory = static_cast<VkDeviceMemory>(imported_memory);
             out_alloc_info->offset = 0;
             out_alloc_info->size = requirements.size;
             out_alloc_info->pMappedData = const_cast<void*>(host_pointer);
