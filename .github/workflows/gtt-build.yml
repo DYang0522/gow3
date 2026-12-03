@@ -27,7 +27,7 @@ jobs:
           out/meson-venv/bin/pip install --disable-pip-version-check meson==1.5.2
           git clone --depth 1 --branch mesa-26.3.1 https://gitlab.freedesktop.org/mesa/mesa.git out/mesa-xmem
           git -C out/mesa-xmem apply "$PWD/packaging/radv-xmem/mesa.patch"
-          meson setup out/mesa-xmem-build out/mesa-xmem             --prefix="$PWD/out/radv-xmem" --libdir=lib             --buildtype=release -Db_ndebug=true             -Dvulkan-drivers=amd -Dgallium-drivers=             -Dplatforms=x11,wayland -Dllvm=disabled             -Dgles1=disabled -Dgles2=disabled -Dopengl=false             -Dgbm=disabled -Dglx=disabled -Degl=disabled             -Dvideo-codecs= -Dvulkan-layers= -Dtools=
+          out/meson-venv/bin/meson setup out/mesa-xmem-build out/mesa-xmem             --prefix="$PWD/out/radv-xmem" --libdir=lib             --buildtype=release -Db_ndebug=true             -Dvulkan-drivers=amd -Dgallium-drivers=             -Dplatforms=x11,wayland -Dllvm=disabled             -Dgles1=disabled -Dgles2=disabled -Dopengl=false             -Dgbm=disabled -Dglx=disabled -Degl=disabled             -Dvideo-codecs= -Dvulkan-layers= -Dtools=
           out/meson-venv/bin/meson install -C out/mesa-xmem-build
       - name: Compile
         run: bash build.sh
