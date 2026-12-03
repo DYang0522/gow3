@@ -405,21 +405,46 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
             .memoryTypeIndex = memory_type,
         };
         const auto allocate_result = device.allocateMemory(allocate_info);
-        ASSERT_MSG(allocate_result.result == vk::Result::eSuccess,
-                   "xmem: host memory import allocation failed with {}",
-                   vk::to_string(allocate_result.result));
-        imported_memory = allocate_result.value;
-        const auto bind_result = device.bindBufferMemory(buffer, imported_memory, 0);
-        ASSERT_MSG(bind_result == vk::Result::eSuccess,
-                   "xmem: failed binding host-imported memory with {}",
-                   vk::to_string(bind_result));
-
-        if (out_alloc_info) {
-            out_alloc_info->memoryType = memory_type;
-            out_alloc_info->deviceMemory = static_cast<VkDeviceMemory>(imported_memory);
-            out_alloc_info->offset = 0;
-            out_alloc_info->size = requirements.size;
-            out_alloc_info->pMappedData = const_cast<void*>(host_pointer);
+        if (allocate_result.result != vk::Result::eSuccess) {
+            // A successful host-pointer-properties query does not guarantee that the
+            // winsys can import this particular mapping as an AMDGPU userptr. Keep
+            // xmem optional: rebuild this resource as an ordinary sparse buffer so
+            // BufferCache can use its existing VRAM-backed residency path.
+            LOG_WARNING(Render_Vulkan,
+                        "xmem: host import failed for guest range {:#x}+{:#x} ({}); "
+                        "falling back to sparse residency",
+                        reinterpret_cast<uintptr_t>(host_pointer), size_bytes,
+                        vk::to_string(allocate_result.result));
+            device.destroyBuffer(buffer);
+            buffer = VK_NULL_HANDLE;
+            buffer_ci.pNext = nullptr;
+            buffer_ci.flags |=
+                vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency;
+            buffer = Vulkan::Check(device.createBuffer(buffer_ci));
+        } else {
+            imported_memory = allocate_result.value;
+            const auto bind_result = device.bindBufferMemory(buffer, imported_memory, 0);
+            if (bind_result != vk::Result::eSuccess) {
+                LOG_WARNING(Render_Vulkan,
+                            "xmem: host import bind failed for guest range {:#x}+{:#x} ({}); "
+                            "falling back to sparse residency",
+                            reinterpret_cast<uintptr_t>(host_pointer), size_bytes,
+                            vk::to_string(bind_result));
+                device.freeMemory(imported_memory);
+                imported_memory = VK_NULL_HANDLE;
+                device.destroyBuffer(buffer);
+                buffer = VK_NULL_HANDLE;
+                buffer_ci.pNext = nullptr;
+                buffer_ci.flags |=
+                    vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency;
+                buffer = Vulkan::Check(device.createBuffer(buffer_ci));
+            } else if (out_alloc_info) {
+                out_alloc_info->memoryType = memory_type;
+                out_alloc_info->deviceMemory = static_cast<VkDeviceMemory>(imported_memory);
+                out_alloc_info->offset = 0;
+                out_alloc_info->size = requirements.size;
+                out_alloc_info->pMappedData = const_cast<void*>(host_pointer);
+            }
         }
     } else {
         buffer_ci.flags |=
@@ -464,7 +489,7 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
         mem_type == MemoryType::Sparse && XmemHostImportSupported(instance, cpu_addr, size_bytes);
     buffer.Create(buffer_ci, mem_type, &alloc_info, memory_type_bits,
                   shared_guest ? reinterpret_cast<void*>(cpu_addr) : nullptr, shared_guest);
-    shared_guest_memory = shared_guest;
+    shared_guest_memory = shared_guest && static_cast<bool>(buffer.imported_memory);
     if (shared_guest_memory) {
         LOG_WARNING(Render_Vulkan,
                     "xmem: BufferCache arena uses guest pages directly: addr={:#x} size={} MiB memory_type={}",
