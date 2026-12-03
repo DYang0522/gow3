@@ -125,7 +125,7 @@ public:
 
     /// Marks an image as dirty if it exists at the provided address.
     void InvalidateMemoryFromGPU(VAddr address, size_t max_size, bool exact_size = false,
-                                 bool shared_guest = false);
+                                 bool shared_guest = false, bool resolve_readbacks = true);
 
     /// Evicts any images that overlap the unmapped range.
     void UnmapMemory(VAddr cpu_addr, size_t size);
