@@ -681,15 +681,19 @@ void TextureCache::ApplyBackingWrites() {
     }
 }
 
-void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size, bool exact_size) {
+void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size, bool exact_size,
+                                           bool shared_guest) {
     // Partial buffer writes still need the image's untouched bytes in guest memory.
     ResolveReadbacks(address, max_size, true, ReadbackSource::GpuPartialWrite);
     // fp32-gcn1: a GPU fill or copy writes exactly [address, address + max_size). Every image in
     // there was overwritten, not only one that starts at address: the others kept their old
     // texels until evicted (no CPU write to fault on). An image only partly covered is refreshed
     // too, unless it is GPU-written (its untouched part would come back from older memory).
-    // Storage-buffer binds pass the whole binding, an upper bound: they keep the base rule.
-    const bool range = exact_size && !SpartanToggle::Disabled(SpartanToggle::BackingWriteFixes);
+    // Storage-buffer binds pass an upper bound, not the exact bytes written. Shared xmem buffers
+    // write directly to guest pages, so overlapping non-GPU-modified images can be invalidated;
+    // keep GPU-modified partial aliases untouched because their other texels may not be in memory.
+    const bool range = (exact_size || shared_guest) &&
+                       !SpartanToggle::Disabled(SpartanToggle::BackingWriteFixes);
     const VAddr end = address + max_size;
     std::scoped_lock lock{mutex};
     ForEachImageInRegion(address, max_size, [&](ImageId image_id, Image& image) {
@@ -697,6 +701,9 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size, bool 
         // TODO: Maybe also consider subresources
         if (image.info.guest_address != address) {
             if (!range) {
+                return;
+            }
+            if (shared_guest && True(image.flags & ImageFlagBits::GpuModified)) {
                 return;
             }
             const VAddr image_end = image.info.guest_address + image.info.guest_size;
