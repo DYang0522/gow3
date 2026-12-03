@@ -25,7 +25,7 @@ class StreamMemoryEnvironmentTest(unittest.TestCase):
 
     def test_every_selection_overrides_inherited_environment_without_changing_it(self):
         with mock.patch.dict(os.environ, {'SPARTAN_STREAM_MEMORY': 'host'}):
-            for value in ('cached', 'host', 'device', 'gtt'):
+            for value in ('cached', 'host', 'device', 'gtt', 'xmem'):
                 with self.subTest(value=value):
                     env = launcher.game_environment({**launcher.APP_DEFAULTS, 'stream_memory': value})
                     self.assertEqual(env['SPARTAN_STREAM_MEMORY'], value)
