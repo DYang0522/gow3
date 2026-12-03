@@ -392,13 +392,19 @@ struct SignalImpl : public PageManager::Impl {
 
 PageManager::PageManager(Vulkan::Rasterizer* rasterizer_) {
 #ifdef __linux__
-    if (std::getenv("SPARTAN_UFFD") && std::getenv("SPARTAN_UFFD")[0] == '1') {
+    // spartanport: prefer userfaultfd write-protection on Linux. The signal/mprotect path
+    // serializes protection changes through the process address-space lock, which can turn a
+    // guest write fault into a long process-wide stall. Set SPARTAN_UFFD=0 to force the legacy
+    // signal implementation for compatibility/debugging.
+    const char* uffd_env = std::getenv("SPARTAN_UFFD");
+    const bool use_uffd = !uffd_env || uffd_env[0] != '0';
+    if (use_uffd) {
         try {
             impl = std::make_unique<UffdImpl>(rasterizer_);
             LOG_INFO(Config, "Memory tracking method: userfaultfd");
             return;
         } catch (const std::runtime_error& e) {
-            // if uffd is unsupported, falls back to SignalImpl
+            LOG_WARNING(Config, "userfaultfd unavailable; falling back to signal memory tracking");
         }
     }
     LOG_INFO(Config, "Memory tracking method: signals");
