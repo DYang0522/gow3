@@ -1260,16 +1260,27 @@ index ea78270..d126e14 100644
 +   if (!bo->um_paged)
 +      return mmap(addr, size, prot, MAP_SHARED | MAP_FIXED, bo->um_fd - 1, offset) != MAP_FAILED;
 +
++   /*
++    * The amdgpu DRM mmap offset is a fake GEM-object offset. It must point
++    * exactly at the start of the GEM object; adding an in-page byte offset
++    * makes drm_gem_object_lookup_at_offset() miss the object. This matters
++    * when two Direct Memory mappings split one unified-memory pool page.
++    *
++    * Map the complete pool page at its guest-page-aligned host address
++    * instead. Adjacent aliases that share this pool page then naturally
++    * overlap the same host mapping and still refer to the same GEM page.
++    */
 +   const uint64_t grain = 1ull << bo->um_grain;
 +   for (uint64_t done = 0; done < size;) {
 +      const uint64_t position = offset + done;
 +      const uint64_t page = position >> bo->um_grain;
 +      const uint64_t in_page = position & (grain - 1);
 +      const uint64_t page_size = radv_amdgpu_um_page_size(bo, page);
-+      const uint64_t n = MIN2(size - done, page_size - in_page);
-+      if (mmap((char *)addr + done, n, prot, MAP_SHARED | MAP_FIXED, ws->fd,
-+               bo->um_page_maps[page] + in_page) == MAP_FAILED)
++      const uint64_t map_addr = (uintptr_t)addr + done - in_page;
++      if (mmap((void *)map_addr, page_size, prot, MAP_SHARED | MAP_FIXED, ws->fd,
++               bo->um_page_maps[page]) == MAP_FAILED)
 +         return false;
++      const uint64_t n = MIN2(size - done, page_size - in_page);
 +      done += n;
 +   }
 +   return true;
