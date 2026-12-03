@@ -1517,8 +1517,9 @@ bool Rasterizer::BindHelperWanted() {
     if (env && env[0]) {
         return env[0] == '1';
     }
-    // Measured neutral on 16 threads (docs/parallel_gpu.md): opt-in.
-    return false;
+    // The helper overlaps texture binding with buffer binding. Enable automatically
+    // when at least 8 logical processors are available; SPARTAN_TEXTURE_HELPER overrides it.
+    return SpartanThreads::Available() >= 8;
 }
 
 bool Rasterizer::HelperEligible(const Pipeline* pipeline) const {
