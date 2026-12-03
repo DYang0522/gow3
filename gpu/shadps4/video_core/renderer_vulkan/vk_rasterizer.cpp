@@ -1977,9 +1977,9 @@ void Rasterizer::ResetBindings(bool is_compute) {
         runtime.AccessBuffer(buffer, offset, size, dst_stage,
                              vk::AccessFlagBits2::eShaderRead | write_flag, alias_offset);
         if (is_written && buffer->IsSharedGuestMemory()) {
-            // xmem writes land in guest pages only when this draw/dispatch executes. Invalidate
-            // overlapping cached images after recording the writer, so a texture bound by the
-            // same pipeline is not refreshed from the pre-write contents and left stale.
+            // xmem writes land in guest pages only when this draw/dispatch executes. A texture
+            // bound by this pipeline may have been refreshed from the pre-write contents; mark
+            // it dirty again now so the next use observes the completed buffer write.
             texture_cache.InvalidateMemoryFromGPU(buffer->cpu_addr + offset, size, false, true);
         }
     }
