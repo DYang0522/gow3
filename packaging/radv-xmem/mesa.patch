@@ -1398,7 +1398,7 @@ index ea78270..d126e14 100644
 +   }
 +
 +   if (um && (prot & VK_MEMORY_ALIAS_REVEAL_BIT_RADV)) {
-+      if (!size || ((size | start) & 4095))
++      if (!size || start > UINT64_MAX - size || ((size | start) & 4095))
 +         return VK_ERROR_MEMORY_MAP_FAILED;
 +      simple_mtx_lock(&um->lock);
 +      radv_amdgpu_um_reveal(ws, um, start, start + size);
@@ -1433,7 +1433,7 @@ index ea78270..d126e14 100644
 +      }
 +      simple_mtx_lock(&um->lock);
 +      bo = radv_amdgpu_um_pool_find(um, pool);
-+      if (!bo || !size || offset + size > bo->base.size) {
++      if (!bo || !size || offset > bo->base.size || size > bo->base.size - offset) {
 +         simple_mtx_unlock(&um->lock);
 +         return VK_ERROR_MEMORY_MAP_FAILED;
 +      }
@@ -1558,7 +1558,7 @@ index ea78270..d126e14 100644
 +      return VK_SUCCESS;
 +   }
 +
-+   if (!um || !size || ((size | start) & 4095))
++   if (!um || !size || start > UINT64_MAX - size || ((size | start) & 4095))
 +      return VK_ERROR_MEMORY_MAP_FAILED;
 +
 +   tail = calloc(1, sizeof(*tail));
@@ -1649,7 +1649,7 @@ index ea78270..d126e14 100644
 +
 +   *out_bo = NULL;
 +
-+   if (!um || ((size | start) & 4095))
++   if (!um || !size || start > UINT64_MAX - size || ((size | start) & 4095))
 +      return VK_INCOMPLETE;
 +
 +   simple_mtx_lock(&um->lock);
