@@ -131,7 +131,7 @@ void UniqueBuffer::Destroy() {
 }
 
 void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
-                          VmaAllocationInfo* out_alloc_info) {
+                          VmaAllocationInfo* out_alloc_info, u32 memory_type_bits) {
     const bool with_bda = bool(buffer_ci.usage & vk::BufferUsageFlagBits::eShaderDeviceAddress);
     if (mem_type != MemoryType::Sparse) {
         const VmaAllocationCreateFlags bda_flag =
@@ -142,6 +142,7 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
             .usage = MemoryUsageVma(mem_type),
             .requiredFlags = MemoryUsageRequiredVmaFlags(mem_type),
             .preferredFlags = MemoryUsagePreferredVmaFlags(mem_type),
+            .memoryTypeBits = memory_type_bits,
             .pool = VK_NULL_HANDLE,
             .pUserData = nullptr,
         };
@@ -180,7 +181,24 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
         .sharingMode = vk::SharingMode::eExclusive,
     };
     VmaAllocationInfo alloc_info{};
-    buffer.Create(buffer_ci, mem_type, &alloc_info);
+    u32 memory_type_bits{};
+    if (mem_type == MemoryType::Stream && StreamMemory() == StreamPlacement::Gtt) {
+        const auto& memory_properties = instance.GetMemoryProperties();
+        const VkMemoryPropertyFlags required = MemoryUsageRequiredVmaFlags(mem_type);
+        constexpr VkDeviceSize GttHeapMinimum = VkDeviceSize{4} * 1024 * 1024 * 1024;
+        for (u32 i = 0; i < memory_properties.memoryTypeCount; ++i) {
+            const auto& memory_type = memory_properties.memoryTypes[i];
+            const auto& heap = memory_properties.memoryHeaps[memory_type.heapIndex];
+            if ((memory_type.propertyFlags & required) == required &&
+                heap.size >= GttHeapMinimum) {
+                memory_type_bits |= 1u << i;
+            }
+        }
+        ASSERT_MSG(memory_type_bits != 0,
+                   "SPARTAN_STREAM_MEMORY=gtt requires a HOST_VISIBLE|HOST_COHERENT|"
+                   "DEVICE_LOCAL Vulkan heap of at least 4 GiB");
+    }
+    buffer.Create(buffer_ci, mem_type, &alloc_info, memory_type_bits);
 
     const auto device = instance.GetDevice();
     if (!debug_name.empty()) {
