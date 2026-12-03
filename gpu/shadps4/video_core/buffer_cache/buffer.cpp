@@ -346,7 +346,7 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                           VmaAllocationInfo* out_alloc_info, u32 memory_type_bits,
                           const void* host_pointer, bool shared_guest) {
     const bool with_bda = bool(buffer_ci.usage & vk::BufferUsageFlagBits::eShaderDeviceAddress);
-    if (mem_type != MemoryType::Sparse) {
+    if (mem_type != MemoryType::Sparse || shared_guest_memory) {
         const VmaAllocationCreateFlags bda_flag =
             with_bda ? VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT : 0;
         const VmaAllocationCreateInfo alloc_ci = {
@@ -401,9 +401,7 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
 
         const u32 allowed_bits = requirements.memoryTypeBits & host_properties.memoryTypeBits;
         u32 memory_type = UINT32_MAX;
-        const auto& properties = static_cast<const Vulkan::Instance*>(nullptr);
-        (void)properties;
-        // Prefer HOST_VISIBLE|HOST_COHERENT and otherwise accept the host-imported type.
+        // The host-pointer query already restricts this mask to importable host memory types.
         for (u32 i = 0; i < VK_MAX_MEMORY_TYPES; ++i) {
             if ((allowed_bits & (1u << i)) == 0) {
                 continue;
@@ -480,7 +478,11 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
                    "memory type backed by a heap of at least 4 GiB; see GTT probe lines");
     }
     VmaAllocationInfo alloc_info{};
-    buffer.Create(buffer_ci, mem_type, &alloc_info, memory_type_bits);
+    const bool shared_guest =
+        mem_type == MemoryType::Sparse && XmemHostImportSupported(instance, cpu_addr, size_bytes);
+    buffer.Create(buffer_ci, mem_type, &alloc_info, memory_type_bits,
+                  shared_guest ? reinterpret_cast<void*>(cpu_addr) : nullptr, shared_guest);
+    shared_guest_memory = shared_guest;
 
     const auto device = instance.GetDevice();
     if (!debug_name.empty()) {
