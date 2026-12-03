@@ -1315,7 +1315,7 @@ def game_environment(s):
             env[name] = s[key]
     # The saved UI choice wins over inherited diagnostic overrides, including when reverting.
     stream_memory = s.get('stream_memory', APP_DEFAULTS['stream_memory'])
-    env['SPARTAN_STREAM_MEMORY'] = stream_memory if stream_memory in ('cached', 'host', 'device', 'gtt') else 'cached'
+    env['SPARTAN_STREAM_MEMORY'] = stream_memory if stream_memory in ('cached', 'host', 'device', 'gtt', 'xmem') else 'cached'
     gpu_id = str(s.get('gpu_id', ''))
     env.pop('SPARTAN_GPU_ID', None)
     if gpu_id.isdigit():
