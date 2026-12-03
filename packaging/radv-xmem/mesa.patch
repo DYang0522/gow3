@@ -1318,6 +1318,9 @@ index ea78270..d126e14 100644
 +    * The guest VA and pool offset must have identical grain alignment, and
 +    * the expanded mapping must stay inside the declared SPACE reservation.
 +    */
++   if (start < um->space_start || start - um->space_start != offset)
++      return false;
++
 +   const uint64_t grain = 1ull << bo->um_grain;
 +   const uint64_t mask = grain - 1;
 +   if (((start ^ offset) & mask) || start < (offset & mask))
