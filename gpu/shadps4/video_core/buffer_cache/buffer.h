@@ -68,6 +68,7 @@ struct UniqueBuffer {
             bda_addr = std::exchange(other.bda_addr, 0);
             allocator = std::exchange(other.allocator, VK_NULL_HANDLE);
             allocation = std::exchange(other.allocation, VK_NULL_HANDLE);
+            imported_memory = std::exchange(other.imported_memory, VK_NULL_HANDLE);
         }
         return *this;
     }
