@@ -35,28 +35,71 @@ std::string_view BufferTypeName(MemoryType type) {
 }
 
 /// spartanport: where the stream buffer lives (SPARTAN_STREAM_MEMORY). Every draw copies its small
-/// read-only buffers from guest memory into it on the Vulkan recording thread. "device" uses
-/// host-visible VRAM, "cached" uses cached system memory, and "host" uses uncached system memory.
-/// "gtt" requires a host-visible, coherent, device-local heap: on RADV/AMD this selects GTT
-/// rather than ordinary host memory. StreamBuffer's ring watches protect regions until the GPU
-/// has finished reading them, so CPU writes into this allocation do not race in-flight draws.
+/// read-only buffers from guest memory into it on the Vulkan recording thread. "device" prefers
+/// device memory, "cached" prefers cached host memory, and "host" prefers host memory for writes.
+/// "gtt" restricts allocations to HOST_VISIBLE|HOST_COHERENT memory types backed by a >=4 GiB
+/// Vulkan heap. On RADV/AMD this is intended to select GTT; the runtime probe below reports the
+/// actual Vulkan memory type and heap so that assumption can be checked.
 enum class StreamPlacement { Device, Host, Cached, Gtt };
+
+static const char* StreamPlacementName(StreamPlacement placement) {
+    switch (placement) {
+    case StreamPlacement::Device:
+        return "device";
+    case StreamPlacement::Host:
+        return "host";
+    case StreamPlacement::Cached:
+        return "cached";
+    case StreamPlacement::Gtt:
+        return "gtt";
+    }
+    return "unknown";
+}
+
 static StreamPlacement StreamMemory() {
     static const StreamPlacement placement = [] {
         const char* env = std::getenv("SPARTAN_STREAM_MEMORY");
         const std::string_view value = env ? env : "cached";
+        StreamPlacement selected = StreamPlacement::Cached;
         if (value == "device") {
-            return StreamPlacement::Device;
+            selected = StreamPlacement::Device;
+        } else if (value == "host") {
+            selected = StreamPlacement::Host;
+        } else if (value == "gtt") {
+            selected = StreamPlacement::Gtt;
         }
-        if (value == "host") {
-            return StreamPlacement::Host;
-        }
-        if (value == "gtt") {
-            return StreamPlacement::Gtt;
-        }
-        return StreamPlacement::Cached;
+        LOG_INFO(Render_Vulkan, "Stream memory selection: SPARTAN_STREAM_MEMORY='{}' -> {}",
+                 env ? env : "<unset>", StreamPlacementName(selected));
+        return selected;
     }();
     return placement;
+}
+
+static u32 GttMemoryTypeBits(const Vulkan::Instance& instance) {
+    static const u32 memory_type_bits = [&instance] {
+        const auto& memory_properties = instance.GetMemoryProperties();
+        const VkMemoryPropertyFlags required =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        constexpr VkDeviceSize GttHeapMinimum = VkDeviceSize{4} * 1024 * 1024 * 1024;
+        u32 eligible_bits = 0;
+        for (u32 i = 0; i < memory_properties.memoryTypeCount; ++i) {
+            const auto& type = memory_properties.memoryTypes[i];
+            const auto& heap = memory_properties.memoryHeaps[type.heapIndex];
+            const auto flags = static_cast<VkMemoryPropertyFlags>(type.propertyFlags);
+            const bool eligible = (flags & required) == required && heap.size >= GttHeapMinimum;
+            LOG_INFO(Render_Vulkan,
+                     "GTT probe: memory_type={} heap={} heap_size={} MiB flags=0x{:x} eligible={}",
+                     i, type.heapIndex, heap.size / (1024 * 1024), static_cast<u32>(flags),
+                     eligible ? "yes" : "no");
+            if (eligible) {
+                eligible_bits |= 1u << i;
+            }
+        }
+        LOG_INFO(Render_Vulkan, "GTT probe result: eligible memory type mask=0x{:x}",
+                 eligible_bits);
+        return eligible_bits;
+    }();
+    return memory_type_bits;
 }
 
 [[nodiscard]] VkMemoryPropertyFlags MemoryUsageRequiredVmaFlags(MemoryType type) {
@@ -180,29 +223,19 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
         .usage = AllFlags,
         .sharingMode = vk::SharingMode::eExclusive,
     };
-    VmaAllocationInfo alloc_info{};
+    // Probe as soon as the first Buffer is created, not only when a StreamBuffer happens to be
+    // allocated. This makes the selected mode and available heaps visible in every game log.
+    const StreamPlacement stream_placement = StreamMemory();
+    const u32 gtt_memory_type_bits =
+        stream_placement == StreamPlacement::Gtt ? GttMemoryTypeBits(instance) : 0;
     u32 memory_type_bits{};
-    if (mem_type == MemoryType::Stream && StreamMemory() == StreamPlacement::Gtt) {
-        const auto& memory_properties = instance.GetMemoryProperties();
-        const VkMemoryPropertyFlags required = MemoryUsageRequiredVmaFlags(mem_type);
-        constexpr VkDeviceSize GttHeapMinimum = VkDeviceSize{4} * 1024 * 1024 * 1024;
-        for (u32 i = 0; i < memory_properties.memoryTypeCount; ++i) {
-            const auto& memory_type = memory_properties.memoryTypes[i];
-            const auto& heap = memory_properties.memoryHeaps[memory_type.heapIndex];
-            const VkMemoryPropertyFlags flags =
-                static_cast<VkMemoryPropertyFlags>(memory_type.propertyFlags);
-            const bool eligible = (flags & required) == required && heap.size >= GttHeapMinimum;
-            LOG_INFO(Render_Vulkan, "GTT probe: memory type {} heap {} MiB flags=0x{:x}{}",
-                     i, heap.size / (1024 * 1024), static_cast<u32>(flags),
-                     eligible ? " [eligible]" : "");
-            if (eligible) {
-                memory_type_bits |= 1u << i;
-            }
-        }
+    if (mem_type == MemoryType::Stream && stream_placement == StreamPlacement::Gtt) {
+        memory_type_bits = gtt_memory_type_bits;
         ASSERT_MSG(memory_type_bits != 0,
                    "SPARTAN_STREAM_MEMORY=gtt found no HOST_VISIBLE|HOST_COHERENT Vulkan "
                    "memory type backed by a heap of at least 4 GiB; see GTT probe lines");
     }
+    VmaAllocationInfo alloc_info{};
     buffer.Create(buffer_ci, mem_type, &alloc_info, memory_type_bits);
 
     const auto device = instance.GetDevice();
@@ -220,6 +253,26 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
             mapped_data = std::span<u8>{std::bit_cast<u8*>(alloc_info.pMappedData), size_bytes};
         }
         is_coherent = property_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        if (mem_type == MemoryType::Stream) {
+            const auto& memory_properties = instance.GetMemoryProperties();
+            const u32 actual_type = alloc_info.memoryType;
+            if (actual_type < memory_properties.memoryTypeCount) {
+                const auto& actual_memory_type = memory_properties.memoryTypes[actual_type];
+                const auto& actual_heap = memory_properties.memoryHeaps[actual_memory_type.heapIndex];
+                LOG_INFO(Render_Vulkan,
+                         "Stream buffer allocated: placement={} size={} KiB memory_type={} heap={} "
+                         "heap_size={} MiB flags=0x{:x} mapped={} coherent={}",
+                         StreamPlacementName(stream_placement), size_bytes / 1024, actual_type,
+                         actual_memory_type.heapIndex, actual_heap.size / (1024 * 1024),
+                         static_cast<u32>(actual_memory_type.propertyFlags),
+                         alloc_info.pMappedData ? "yes" : "no",
+                         is_coherent ? "yes" : "no");
+            } else {
+                LOG_ERROR(Render_Vulkan,
+                          "Stream buffer allocation returned invalid Vulkan memory type {}",
+                          actual_type);
+            }
+        }
     }
 }
 
