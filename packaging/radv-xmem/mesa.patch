@@ -1262,11 +1262,15 @@ index ea78270..d126e14 100644
 +
 +   const uint64_t grain = 1ull << bo->um_grain;
 +   for (uint64_t done = 0; done < size;) {
-+      const uint64_t page = (offset + done) >> bo->um_grain;
-+      const uint64_t n = MIN2(size - done, radv_amdgpu_um_page_size(bo, page));
-+      if (mmap((char *)addr + done, n, prot, MAP_SHARED | MAP_FIXED, ws->fd, bo->um_page_maps[page]) == MAP_FAILED)
++      const uint64_t position = offset + done;
++      const uint64_t page = position >> bo->um_grain;
++      const uint64_t in_page = position & (grain - 1);
++      const uint64_t page_size = radv_amdgpu_um_page_size(bo, page);
++      const uint64_t n = MIN2(size - done, page_size - in_page);
++      if (mmap((char *)addr + done, n, prot, MAP_SHARED | MAP_FIXED, ws->fd,
++               bo->um_page_maps[page] + in_page) == MAP_FAILED)
 +         return false;
-+      done += grain;
++      done += n;
 +   }
 +   return true;
 +}
@@ -1361,8 +1365,7 @@ index ea78270..d126e14 100644
 +   if (pool)
 +      bo = radv_amdgpu_um_pool_find(um, pool);
 +   const bool cpu = (prot & (PROT_READ | PROT_WRITE)) != 0;
-+   if (!bo || bo->base.is_virtual || offset + size > bo->base.size ||
-+       (bo->um_paged && cpu && (offset & ((1ull << bo->um_grain) - 1)))) {
++   if (!bo || bo->base.is_virtual || offset + size > bo->base.size) {
 +      simple_mtx_unlock(&um->lock);
 +      free(alias);
 +      free(tail);

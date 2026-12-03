@@ -3322,7 +3322,7 @@ bool Rasterizer::MapDirectMemory(VAddr addr, u64 size, u64 phys) {
         if (memory_type == UINT32_MAX) return false;
         xmem_pool_size = runtime_memory_direct_size();
         const auto alloc = instance.GetDevice().allocateMemory(vk::MemoryAllocateInfo{
-            .allocationSize = 128 * 1024,
+            .allocationSize = 16 * 1024 * 1024 + 64 * 1024,
             .memoryTypeIndex = memory_type,
         });
         if (alloc.result != vk::Result::eSuccess) return false;
@@ -3330,7 +3330,7 @@ bool Rasterizer::MapDirectMemory(VAddr addr, u64 size, u64 phys) {
         const VkMemoryAliasInfoRADV pool_alias{static_cast<VkStructureType>(1000999001u), nullptr,
                                                nullptr, xmem_pool_size, 0x08000000u};
         const VkMemoryMapInfoKHR pool_info{VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, &pool_alias, 0,
-                                           static_cast<VkDeviceMemory>(xmem_anchor), 64 * 1024, xmem_pool_size};
+                                           static_cast<VkDeviceMemory>(xmem_anchor), 16 * 1024 * 1024, xmem_pool_size};
         auto map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2KHR"));
         if (!map2) map2 = reinterpret_cast<PFN_vkMapMemory2KHR>(instance.GetDevice().getProcAddr("vkMapMemory2"));
         if (!map2 || map2(static_cast<VkDevice>(instance.GetDevice()), &pool_info, &xmem_pool_window) != VK_SUCCESS) {
