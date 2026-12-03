@@ -428,7 +428,7 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                 LOG_WARNING(Render_Vulkan,
                             "xmem: host import bind failed for guest range {:#x}+{:#x} ({}); "
                             "falling back to sparse residency",
-                            reinterpret_cast<uintptr_t>(host_pointer), size_bytes,
+                            reinterpret_cast<uintptr_t>(host_pointer), buffer_ci.size,
                             vk::to_string(bind_result));
                 device.freeMemory(imported_memory);
                 imported_memory = VK_NULL_HANDLE;
