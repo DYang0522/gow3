@@ -25,7 +25,7 @@ class StreamMemoryEnvironmentTest(unittest.TestCase):
 
     def test_every_selection_overrides_inherited_environment_without_changing_it(self):
         with mock.patch.dict(os.environ, {'SPARTAN_STREAM_MEMORY': 'host'}):
-            for value in ('cached', 'host', 'device'):
+            for value in ('cached', 'host', 'device', 'gtt'):
                 with self.subTest(value=value):
                     env = launcher.game_environment({**launcher.APP_DEFAULTS, 'stream_memory': value})
                     self.assertEqual(env['SPARTAN_STREAM_MEMORY'], value)
@@ -34,7 +34,7 @@ class StreamMemoryEnvironmentTest(unittest.TestCase):
     def test_play_without_window_uses_saved_selection(self):
         with tempfile.TemporaryDirectory() as folder:
             settings_path = Path(folder) / 'settings.json'
-            for value in ('cached', 'host', 'device'):
+            for value in ('cached', 'host', 'device', 'gtt'):
                 with self.subTest(value=value):
                     settings_path.write_text(json.dumps({'stream_memory': value}), encoding='utf-8')
                     settings = {**launcher.APP_DEFAULTS, **launcher.load_json(settings_path, {}),
