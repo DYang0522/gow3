@@ -21,7 +21,7 @@ jobs:
       - name: Build xmem RADV
         run: |
           sudo apt-get update
-          sudo apt-get install -y             bison flex glslang-tools python3-mako python3-yaml             libdrm-dev libelf-dev             libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev             libxcb-randr0-dev libxcb-xfixes0-dev libxrandr-dev libxshmfence-dev             libwayland-dev wayland-protocols
+          sudo apt-get install -y             bison flex meson glslang-tools python3-mako python3-yaml             libdrm-dev libelf-dev             libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev             libxcb-randr0-dev libxcb-xfixes0-dev libxrandr-dev libxshmfence-dev             libwayland-dev wayland-protocols
           rm -rf out/mesa-xmem out/radv-xmem
           git clone --depth 1 --branch mesa-26.3.1 https://gitlab.freedesktop.org/mesa/mesa.git out/mesa-xmem
           git -C out/mesa-xmem apply "$PWD/packaging/radv-xmem/mesa.patch"
