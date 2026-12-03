@@ -107,10 +107,18 @@ std::optional<u32> GetGttMemoryTypeIndex(const Vulkan::Instance& instance, u32 m
         return std::nullopt;
     }
     const u32 eligible_bits = GttMemoryTypeBits(instance) & memory_type_bits;
-    return FindMemoryType(instance.GetMemoryProperties(),
-                          vk::MemoryPropertyFlagBits::eHostVisible |
-                              vk::MemoryPropertyFlagBits::eHostCoherent,
-                          eligible_bits);
+    const auto& properties = instance.GetMemoryProperties();
+    const auto required = vk::MemoryPropertyFlagBits::eHostVisible |
+                          vk::MemoryPropertyFlagBits::eHostCoherent;
+    for (u32 i = 0; i < properties.memoryTypeCount; ++i) {
+        if ((eligible_bits & (1u << i)) == 0) {
+            continue;
+        }
+        if ((properties.memoryTypes[i].propertyFlags & required) == required) {
+            return i;
+        }
+    }
+    return std::nullopt;
 }
 
 [[nodiscard]] VkMemoryPropertyFlags MemoryUsageRequiredVmaFlags(MemoryType type) {
