@@ -1281,9 +1281,13 @@ index ea78270..d126e14 100644
 +                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED)
 +            return false;
 +         if (from < to) {
-+            if (!alias->cpu ||
-+                mprotect((void *)(uintptr_t)from, to - from, alias->prot))
++            if (alias->cpu) {
++               if (mprotect((void *)(uintptr_t)from, to - from, alias->prot))
++                  return false;
++            } else if (mmap((void *)(uintptr_t)from, to - from, PROT_NONE,
++                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED) {
 +               return false;
++            }
 +            cursor = to;
 +         }
 +         alias = radv_amdgpu_um_next_overlap(alias, end);
@@ -1360,7 +1364,7 @@ index ea78270..d126e14 100644
 +         to = MIN2(overlap_end, start);
 +         if (from < to) {
 +            const uint64_t delta = from - overlap->start;
-+            if (!overlap->cpu || overlap->bo != bo ||
++            if (overlap->bo != bo ||
 +                overlap->bo_offset > UINT64_MAX - delta ||
 +                overlap->bo_offset + delta != pool_page_start + (from - map_start))
 +               return false;
