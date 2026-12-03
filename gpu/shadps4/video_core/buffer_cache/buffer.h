@@ -24,7 +24,12 @@ VK_DEFINE_HANDLE(VmaAllocator)
 
 struct VmaAllocationInfo;
 
+namespace Vulkan { class Instance; }
+
 namespace VideoCore {
+
+/// Returns a GTT-compatible memory type when GTT mode is selected and the resource allows it.
+std::optional<u32> GetGttMemoryTypeIndex(const Vulkan::Instance& instance, u32 memory_type_bits);
 
 /// Hints and requirements for the backing memory type of a commit
 enum class MemoryType : u8 {
