@@ -681,6 +681,34 @@ void TextureCache::ApplyBackingWrites() {
     }
 }
 
+void TextureCache::PrepareMemoryForGPUWrite(VAddr address, size_t size) {
+    ImageIds images;
+    {
+        std::scoped_lock lock{mutex};
+        ForEachImageInRegion(address, size, [&](ImageId image_id, Image& image) {
+            if (True(image.flags & ImageFlagBits::GpuModified)) {
+                images.push_back(image_id);
+            }
+        });
+    }
+    if (images.empty()) {
+        return;
+    }
+    // These images would otherwise be queued by ProcessDownloadImages after the buffer writer,
+    // allowing a stale image readback to overwrite the newer xmem buffer contents.
+    {
+        std::scoped_lock lock{download_images_mutex};
+        for (const ImageId image_id : images) {
+            download_images.erase(image_id);
+        }
+    }
+    for (const ImageId image_id : images) {
+        // Resolve the authoritative member of any image alias group before copying it to RAM.
+        UpdateImage(image_id);
+        DownloadImageMemory(image_id, true);
+    }
+}
+
 void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size, bool exact_size,
                                            bool shared_guest, bool resolve_readbacks) {
     // Partial buffer writes still need the image's untouched bytes in guest memory. For shared
@@ -707,12 +735,9 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size, bool 
             if (!range) {
                 return;
             }
-            if (shared_guest && True(image.flags & ImageFlagBits::GpuModified)) {
-                return;
-            }
             const VAddr image_end = image.info.guest_address + image.info.guest_size;
             const bool inside = image.info.guest_address >= address && image_end <= end;
-            if (!inside && True(image.flags & ImageFlagBits::GpuModified)) {
+            if (!shared_guest && !inside && True(image.flags & ImageFlagBits::GpuModified)) {
                 return;
             }
         }
