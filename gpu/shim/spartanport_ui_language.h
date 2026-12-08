@@ -77,6 +77,7 @@ inline constexpr std::pair<std::string_view, const char*> ChineseText[] = {
     {"Frames queued", "排队帧数"},
     {"Frametime", "帧时间"},
     {"GPU (name and use)", "GPU（名称和使用率）"},
+    {"GPU core clock", "GPU 核心频率"},
     {"Game", "游戏"},
     {"Game default", "游戏默认"},
     {"Game hooks", "游戏功能挂钩"},
