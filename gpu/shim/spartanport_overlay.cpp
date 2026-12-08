@@ -315,7 +315,7 @@ std::string OverlayText() {
     namespace P = SpartanPerfStats;
     const auto& s = SpartanSettings::Get();
     const unsigned items = s.overlay_items;
-    if ((items & (P::Gpu | P::Cpu | P::Ram | P::Vram)) && overlay_instance) {
+    if ((items & (P::Gpu | P::GpuClock | P::Cpu | P::Ram | P::Vram)) && overlay_instance) {
         P::Start(*overlay_instance);
     }
     P::Sample sample = P::Latest();
@@ -548,8 +548,8 @@ void OverlayTab() {
     if (ImGui::BeginTable("##overlay_items", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableNextColumn();
         static const char* const names[] = {"FPS", "Frametime", "Upscaler", "GPU (name and use)", "CPU (game)",
-                                            "RAM (game / total)", "VRAM (used / available)"};
-        for (unsigned item = 0; item < 7; ++item) {
+                                            "RAM (game / total)", "VRAM (used / available)", "GPU core clock"};
+        for (unsigned item = 0; item < 8; ++item) {
             const unsigned bit = 1u << item;
             bool on = (s.overlay_items & bit) != 0;
             if (ImGui::Checkbox(Tr(names[item]), &on)) {
