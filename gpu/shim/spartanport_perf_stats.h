@@ -25,7 +25,8 @@ enum Item : unsigned {
     Cpu = 1u << 4,
     Ram = 1u << 5,
     Vram = 1u << 6,
-    AllItems = (1u << 7) - 1,
+    GpuClock = 1u << 7,
+    AllItems = (1u << 8) - 1,
 };
 inline constexpr unsigned DefaultItems = Fps | FrameTime | Upscaler;
 
@@ -33,7 +34,7 @@ struct Sample {
     float fps = 0.0f, frame_ms = 0.0f;
     std::string upscaler;
     std::string gpu_name;
-    float gpu_percent = -1.0f, cpu_percent = -1.0f;
+    float gpu_percent = -1.0f, gpu_clock_mhz = -1.0f, cpu_percent = -1.0f;
     double ram_used_gb = -1.0, ram_total_gb = -1.0, vram_used_gb = -1.0, vram_total_gb = -1.0;
 };
 
@@ -82,6 +83,14 @@ inline std::string Format(const Sample& s, unsigned mask, bool row) {
             std::snprintf(part, sizeof(part), "%s n/a", name);
         } else {
             std::snprintf(part, sizeof(part), "%s %.0f%%", name, s.gpu_percent);
+        }
+        add();
+    }
+    if (mask & GpuClock) {
+        if (s.gpu_clock_mhz < 0.0f) {
+            std::snprintf(part, sizeof(part), "GPU clock n/a");
+        } else {
+            std::snprintf(part, sizeof(part), "GPU clock %.0f MHz", s.gpu_clock_mhz);
         }
         add();
     }
