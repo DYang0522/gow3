@@ -2,6 +2,9 @@
 #include "spartanport_perf_stats.h"
 
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -118,10 +121,73 @@ void Run(const Vulkan::Instance* instance) {
     }
 }
 #else
+namespace {
+
+std::uint32_t ReadHex(const std::filesystem::path& path) {
+    std::ifstream file(path);
+    std::string value;
+    if (!(file >> value)) return 0;
+    char* end = nullptr;
+    const unsigned long parsed = std::strtoul(value.c_str(), &end, 0);
+    return end == value.c_str() ? 0u : static_cast<std::uint32_t>(parsed);
+}
+
+// Match the DRM device to the Vulkan device selected by the game. This avoids
+// accidentally reading another adapter's clock when more than one GPU exists.
+std::filesystem::path FindDrmDevice(std::uint32_t vendor, std::uint32_t device) {
+    namespace fs = std::filesystem;
+    std::error_code error;
+    const fs::path drm_root{"/sys/class/drm"};
+    for (fs::directory_iterator it(drm_root, error), end; !error && it != end; it.increment(error)) {
+        const std::string name = it->path().filename().string();
+        if (name.size() <= 4 || name.compare(0, 4, "card") != 0 ||
+            !std::all_of(name.begin() + 4, name.end(), [](unsigned char ch) { return ch >= '0' && ch <= '9'; })) {
+            continue;
+        }
+        const fs::path device_path = it->path() / "device";
+        if (ReadHex(device_path / "vendor") == vendor && ReadHex(device_path / "device") == device) {
+            return device_path;
+        }
+    }
+    return {};
+}
+
+float ReadGpuClock(const std::filesystem::path& device_path) {
+    if (device_path.empty()) return -1.0f;
+
+    // Standard AMDGPU hwmon clock, reported in Hz.
+    std::error_code error;
+    const auto hwmon = device_path / "hwmon";
+    for (std::filesystem::directory_iterator it(hwmon, error), end; !error && it != end; it.increment(error)) {
+        std::ifstream input(it->path() / "freq1_input");
+        unsigned long long hz = 0;
+        if (input >> hz && hz > 0) return static_cast<float>(hz / 1000000.0);
+    }
+
+    // Older ASICs such as Hawaii may not expose freq1_input. pp_dpm_sclk
+    // marks the currently selected SCLK state with an asterisk.
+    std::ifstream dpm(device_path / "pp_dpm_sclk");
+    std::string line;
+    while (std::getline(dpm, line)) {
+        if (line.find('*') == std::string::npos) continue;
+        const auto colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        const char* begin = line.c_str() + colon + 1;
+        char* end = nullptr;
+        const unsigned long mhz = std::strtoul(begin, &end, 10);
+        if (end != begin && mhz > 0) return static_cast<float>(mhz);
+    }
+    return -1.0f;
+}
+
+} // namespace
+
 void Run(const Vulkan::Instance* instance) {
+    const auto gpu_device = FindDrmDevice(instance->GetVendorID(), instance->GetDeviceID());
     while (true) {
         Sample s;
         s.gpu_name = std::string(instance->GetModelName());
+        s.gpu_clock_mhz = ReadGpuClock(gpu_device);
         {
             std::scoped_lock lock{mutex};
             latest = std::move(s);
